@@ -97,17 +97,17 @@ npm run dev        # http://localhost:5173；/api 经 Vite 代理到 backend（�
 
 ## 一键部署（docker compose）
 
-后端 FastAPI + PostgreSQL 与前端静态服务（nginx）由仓库根 `compose.yml` 编排（R14）。需要 Docker（含 compose v2 插件）。干净环境三步：
+后端 FastAPI + MySQL 8.0 与前端静态服务（nginx）由仓库根 `compose.yml` 编排（R14）。需要 Docker（含 compose v2 插件）。干净环境三步：
 
 ```bash
 cp .env.example .env
 # 编辑 .env：
 #   FIRST_SUPERUSER / FIRST_SUPERUSER_PASSWORD —— 管理员账号（必填；密码至少 10 位且须含数字或符号）
-#   SECRET_KEY / POSTGRES_PASSWORD             —— 换成随机值（占位值 changethis 在非开发环境会被拒绝）
+#   SECRET_KEY / MYSQL_ROOT_PASSWORD           —— 换成随机值（占位值 changethis 在非开发环境会被拒绝）
 docker compose up --build
 ```
 
-启动顺序：`db`（健康检查 `pg_isready`）→ `prestart`（一次性：等待数据库 → `alembic upgrade head` → 初始化管理员与演示种子，幂等）→ `backend` → `frontend`。浏览器访问 `http://localhost:8080`（端口由 `.env` 的 `FRONTEND_PORT` 决定），接口经同源 `/api` 反代到 backend。
+启动顺序：`db`（健康检查 `mysqladmin ping`）→ `prestart`（一次性：等待数据库 → `alembic upgrade head` → 初始化管理员与演示种子，幂等）→ `backend` → `frontend`。浏览器访问 `http://localhost:8080`（端口由 `.env` 的 `FRONTEND_PORT` 决定），接口经同源 `/api` 反代到 backend。
 
 - **管理员账号**只取自 `.env` 的 `FIRST_SUPERUSER` / `FIRST_SUPERUSER_PASSWORD`，且仅在账号不存在时创建；之后在应用内改密，重启不会被覆盖。
 - **配置有误**（管理员变量缺失、初始密码不符策略等）时 `prestart` 以中文原因非零退出，`backend` 不会启动：`docker compose logs prestart` 查看原因。
@@ -123,7 +123,7 @@ memo/
 ├── AGENTS.md           # Agent 协作约定（活文档）
 ├── DESIGN.md           # 机器可读设计系统（design.md 规范）
 ├── compose.yml        # 一键部署编排：db / prestart / backend / frontend（双卷持久化）
-├── backend/            # 后端：FastAPI + SQLModel + PostgreSQL（alembic 迁移、初始种子）
+├── backend/            # 后端：FastAPI + SQLModel + MySQL 8.0（alembic 迁移、初始种子）
 ├── frontend/           # 生产前端：Vite + React + TS（R16），镜像为 Vite 构建 + nginx 静态服务
 ├── prototype/          # 前端原型：原生 JS ES 模块 + CSS，零运行时依赖
 │   ├── src/core/       # store（localStorage）、i18n、主题、常量
@@ -157,7 +157,7 @@ memo/
 - [x] 全覆盖设计稿 32 屏入仓（`intent/design/001/`）
 - [x] [规格冻结](./intent/001-spec.md)（R1–R18，含明确的负范围）
 - [x] [实施计划批准](./intent/001-plan.md)（垂直切片分批，自 PR-1a 起）
-- [ ] 生产实施：后端 FastAPI + PostgreSQL（单管理员账号、REST 快照 API、Docker compose 一键部署）；前端 Vite + React + TypeScript + Tailwind CSS + shadcn/ui
+- [ ] 生产实施：后端 FastAPI + MySQL 8.0（单管理员账号、REST 快照 API、Docker compose 一键部署）；前端 Vite + React + TypeScript + Tailwind CSS + shadcn/ui
 - [ ] 关链核验（按计划「证明」节逐项验收）
 
 ## 参与约定
