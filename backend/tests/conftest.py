@@ -22,8 +22,9 @@ import os
 import re
 from pathlib import Path
 
-import pymysql
 from sqlalchemy.engine.url import make_url
+
+from tests.mysql_isolation import ensure_isolated_database
 
 _DEFAULT_DEV_URL = "mysql+pymysql://memo:changethis@127.0.0.1:3306/app"
 _REPO_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
@@ -76,74 +77,8 @@ def _derive_test_url(dev_url: str) -> tuple[str, str]:
     return test_url, test_db
 
 
-_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
-
-
-def _quote_ident(name: str) -> str:
-    if not _IDENT_RE.match(name):
-        raise ValueError(f"非法 MySQL 标识符：{name!r}")
-    return f"`{name}`"
-
-
-def _load_root_password() -> str | None:
-    if os.environ.get("MYSQL_ROOT_PASSWORD"):
-        return os.environ["MYSQL_ROOT_PASSWORD"]
-    dotenv = _load_dotenv(_REPO_ROOT_ENV)
-    return dotenv.get("MYSQL_ROOT_PASSWORD") or None
-
-
 def _ensure_test_database(dev_url: str, test_db: str) -> None:
-    # CREATE DATABASE 不能在事务内执行（autocommit）；连到无库名的服务器。
-    parsed = make_url(dev_url)
-    host = parsed.host or "127.0.0.1"
-    port = parsed.port or 3306
-    db_ident = _quote_ident(test_db)
-    create_sql = (
-        f"CREATE DATABASE IF NOT EXISTS {db_ident} "
-        "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
-    )
-    root_password = _load_root_password()
-    if root_password:
-        app_user = parsed.username
-        if not app_user or not _IDENT_RE.match(app_user):
-            raise ValueError(f"无法为测试库授权：非法应用用户名：{app_user!r}")
-        conn = pymysql.connect(
-            host=host,
-            port=port,
-            user="root",
-            password=root_password,
-            autocommit=True,
-        )
-        try:
-            with conn.cursor() as cur:
-                cur.execute(create_sql)
-                cur.execute(
-                    f"GRANT ALL PRIVILEGES ON {db_ident}.* TO %s@%s",
-                    (app_user, "%"),
-                )
-                cur.execute("FLUSH PRIVILEGES")
-        finally:
-            conn.close()
-        return
-
-    conn = pymysql.connect(
-        host=host,
-        port=port,
-        user=parsed.username,
-        password=parsed.password or "",
-        autocommit=True,
-    )
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
-                "WHERE SCHEMA_NAME = %s",
-                (test_db,),
-            )
-            if cur.fetchone() is None:
-                cur.execute(create_sql)
-    finally:
-        conn.close()
+    ensure_isolated_database(dev_url, test_db)
 
 
 _dev_url = _resolve_database_url()

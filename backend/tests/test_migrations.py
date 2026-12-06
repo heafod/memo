@@ -33,7 +33,6 @@ import sys
 import uuid
 from pathlib import Path
 
-import pymysql
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -46,6 +45,7 @@ from app.core.config import settings
 from app.core.db import engine
 from app.models import Notif, Project, ProjectCreationIntent, User
 from app.schemas import ProjectCreationInput
+from tests.mysql_isolation import drop_isolated_database, ensure_isolated_database
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -75,35 +75,21 @@ def _migration_database(monkeypatch):
     """Destructive migration exercises use a fresh database, never the suite's business rows."""
     name = "memo_migration_" + uuid.uuid4().hex
     source = make_url(str(settings.DATABASE_URL))
-    admin = pymysql.connect(
-        host=source.host or "127.0.0.1",
-        port=source.port or 3306,
-        user=source.username,
-        password=source.password or "",
-        autocommit=True,
-    )
+    dev_url = str(settings.DATABASE_URL)
+    ensure_isolated_database(dev_url, name)
+    target = source.set(database=name)
+    url = target.render_as_string(hide_password=False)
+    if url.startswith("mysql://"):
+        url = url.replace("mysql://", "mysql+pymysql://", 1)
+    isolated = create_engine(url)
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    monkeypatch.setattr(sys.modules[__name__], "engine", isolated)
+    monkeypatch.setattr(initial_data, "engine", isolated)
     try:
-        with admin.cursor() as cur:
-            cur.execute(
-                f"CREATE DATABASE `{name}` "
-                "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
-            )
-        target = source.set(database=name)
-        url = target.render_as_string(hide_password=False)
-        if url.startswith("mysql://"):
-            url = url.replace("mysql://", "mysql+pymysql://", 1)
-        isolated = create_engine(url)
-        monkeypatch.setattr(settings, "DATABASE_URL", url)
-        monkeypatch.setattr(sys.modules[__name__], "engine", isolated)
-        monkeypatch.setattr(initial_data, "engine", isolated)
-        try:
-            yield
-        finally:
-            isolated.dispose()
-            with admin.cursor() as cur:
-                cur.execute(f"DROP DATABASE `{name}`")
+        yield
     finally:
-        admin.close()
+        isolated.dispose()
+        drop_isolated_database(dev_url, name)
 
 
 def _alembic_config() -> Config:
@@ -211,9 +197,10 @@ def test_schema_structure_audit() -> None:  # R10
         assert "CHAR(36)" in type_str or type_str.startswith("CHAR"), id_col["type"]
         # collation may appear on dialect kwargs
         collation = getattr(id_col["type"], "collation", None)
-        assert collation in (None, "ascii_bin") or "ascii_bin" in str(
-            id_col["type"]
-        ).lower()
+        assert (
+            collation in (None, "ascii_bin")
+            or "ascii_bin" in str(id_col["type"]).lower()
+        )
 
         task_fks = {
             tuple(fk["constrained_columns"]): fk["referred_table"]
@@ -270,9 +257,13 @@ def test_upgrade_preserves_business_and_nonempty_downgrade_refuses():
             for name in sorted(DOMAIN_TABLES - {"project_creation_intent"}):
                 cols = [c["name"] for c in inspect(connection).get_columns(name)]
                 order_col = "id" if "id" in cols else cols[0]
-                rows = connection.execute(
-                    text(f"SELECT * FROM `{name}` ORDER BY `{order_col}`")
-                ).mappings().all()
+                rows = (
+                    connection.execute(
+                        text(f"SELECT * FROM `{name}` ORDER BY `{order_col}`")
+                    )
+                    .mappings()
+                    .all()
+                )
                 out[name] = [dict(r) for r in rows]
             return out
 
