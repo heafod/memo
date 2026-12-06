@@ -6,7 +6,7 @@
 x-backend-env: &backend-env
   PROJECT_NAME: ${PROJECT_NAME:?Variable not set}
   SECRET_KEY: ${SECRET_KEY:?Variable not set}
-  DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?Variable not set}@db:5432/app
+  DATABASE_URL: mysql+pymysql://memo:${MYSQL_PASSWORD:?Variable not set}@db:3306/app
   FILES_DIR: /data/files
   # 管理员账号（R12）：仅取自环境变量；缺失或不符密码策略由 prestart 中文报错并非零退出
   FIRST_SUPERUSER: ${FIRST_SUPERUSER:-}
@@ -15,18 +15,24 @@ x-backend-env: &backend-env
 services:
 
   db:
-    image: postgres:18
+    image: mysql:8.0.46
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d app"]
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD || exit 1"]
       interval: 10s
-      retries: 5
-      start_period: 30s
+      retries: 10
+      start_period: 40s
       timeout: 10s
     volumes:
-      - app-db-data:/var/lib/postgresql
+      - app-db-data:/var/lib/mysql
     environment:
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Variable not set}
-      - POSTGRES_DB=app
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?Variable not set}
+      - MYSQL_DATABASE=app
+      - MYSQL_USER=memo
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?Variable not set}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --default-authentication-plugin=mysql_native_password
 
   # 一次性服务：等待数据库 → alembic upgrade head → initial_data（幂等，
   # 既有管理员不覆盖密码、Owner 不重复）；失败则 backend 不启动

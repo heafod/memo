@@ -16,7 +16,7 @@ import uuid
 from datetime import date
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import delete, or_, text
+from sqlalchemy import delete, or_
 from sqlmodel import col, select
 
 from app import crud_domain, services, visibility
@@ -113,7 +113,8 @@ def reorder_projects(
     ``ids`` 必须恰好是当前可访问、未归档、未完成项目的一个排列；成功 204。
     先锁表再算集合，避免与新建 / 归档并发导致半更新。
     """
-    session.connection().execute(text("LOCK TABLE project IN SHARE ROW EXCLUSIVE MODE"))
+    # MySQL/InnoDB: lock all project rows (table-level SHARE ROW EXCLUSIVE is PostgreSQL-only).
+    session.exec(select(Project.id).with_for_update()).all()
     current = visibility.orderable_projects(session, current_user)
     current_ids = {p.id for p in current}
     if len(payload.ids) != len(set(payload.ids)) or set(payload.ids) != current_ids:

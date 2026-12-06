@@ -29,7 +29,7 @@ from app.models import Activity, Member, Notif, Project, Task
 def _insert_notif_ignore_conflict(session: Session, notif: Notif) -> None:
     """插入通知；命中（type, task_id, member_id）唯一约束时静默跳过（R2 去重兜底）。
 
-    用 SAVEPOINT（begin_nested）隔离冲突：Postgres 中约束冲突会中止整个事务，
+    用 SAVEPOINT（begin_nested）隔离冲突：MySQL 中约束冲突会中止整个事务，
     直接 flush+rollback 会连带丢弃同请求内已落库的领域字段变更——回滚到
     保存点仅撤销本条通知插入，任务/评论等本体变更不受影响。
     """

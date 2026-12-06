@@ -372,10 +372,15 @@ def test_session_lock_crosses_commits_and_invalidated_writer_cannot_reconnect(
             session.execute(text("SELECT 1"))
             session.commit()
             with engine.connect() as other:
-                assert not other.scalar(
-                    text("SELECT pg_try_advisory_lock(:key)"),
-                    {"key": creation.lock_key(owner.id, nonce)},
+                assert (
+                    other.scalar(
+                        text("SELECT GET_LOCK(:name, 0)"),
+                        {"name": creation.lock_name(owner.id, nonce)},
+                    )
+                    != 1
                 )
+                # release any accidental acquire (timeout-0 should fail while held)
+                other.commit()
     original = Session.commit
 
     def disconnect(session):

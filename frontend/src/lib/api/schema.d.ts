@@ -1099,7 +1099,7 @@ export interface components {
          * MilestoneIn
          * @description 里程碑入参（PR-15b，R25）：只有名称与日期两个字段，不允许额外字段。
          *
-         *     名称去掉首尾空格后 1–80 字；日期按 ISO 字符串落 JSONB，与现有数据
+         *     名称去掉首尾空格后 1–80 字；日期按 ISO 字符串落 JSON，与现有数据
          *     ``{name, date}`` 同形，``ProjectPublic.milestones`` 输出形状不变。
          */
         MilestoneIn: {
@@ -1367,7 +1367,7 @@ export interface components {
          * @description 保存视图创建载荷（R18：命名 + 布局 + 过滤条件；排序与分组不收）。
          *
          *     filters 只做「对象数组」轻校验（结构以原型为源，不逐键 schema 化——
-         *     口径同 PR-4 偏好 JSONB 取舍）。
+         *     口径同 PR-4 偏好 JSON 取舍）。
          */
         SavedViewCreate: {
             /**

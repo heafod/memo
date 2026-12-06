@@ -19,10 +19,10 @@ import os
 import re
 from pathlib import Path
 
-import psycopg
-from pydantic import PostgresDsn
+import pymysql
+from sqlalchemy.engine.url import make_url
 
-_DEFAULT_DEV_URL = "postgresql://postgres:changethis@localhost:5432/app"
+_DEFAULT_DEV_URL = "mysql+pymysql://memo:changethis@127.0.0.1:3306/app"
 _REPO_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 
 _VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -61,41 +61,42 @@ def _resolve_database_url() -> str:
 
 
 def _derive_test_url(dev_url: str) -> tuple[str, str]:
-    parsed = PostgresDsn(dev_url)
-    host = parsed.hosts()[0]
-    dev_db = (parsed.path or "").lstrip("/")
+    parsed = make_url(dev_url)
+    dev_db = parsed.database
     if not dev_db:
         raise ValueError(f"DATABASE_URL 缺少库名，无法派生测试库：{dev_url}")
     test_db = f"{dev_db}_test"
-    test_url = PostgresDsn.build(
-        scheme=parsed.scheme,
-        username=host["username"],
-        password=host["password"],
-        host=host["host"],
-        port=host["port"],
-        path=test_db,
-    )
-    return str(test_url), test_db
+    test_url = parsed.set(database=test_db).render_as_string(hide_password=False)
+    # SQLAlchemy may omit driver; keep mysql+pymysql
+    if test_url.startswith("mysql://"):
+        test_url = test_url.replace("mysql://", "mysql+pymysql://", 1)
+    return test_url, test_db
 
 
 def _ensure_test_database(dev_url: str, test_db: str) -> None:
-    # CREATE DATABASE 不能在事务内执行（autocommit）；连到 postgres 维护库。
-    parsed = PostgresDsn(dev_url)
-    host = parsed.hosts()[0]
-    admin_dsn = PostgresDsn.build(
-        scheme="postgresql",
-        username=host["username"],
-        password=host["password"],
-        host=host["host"],
-        port=host["port"],
-        path="postgres",
+    # CREATE DATABASE 不能在事务内执行（autocommit）；连到无库名的服务器。
+    parsed = make_url(dev_url)
+    conn = pymysql.connect(
+        host=parsed.host or "127.0.0.1",
+        port=parsed.port or 3306,
+        user=parsed.username,
+        password=parsed.password or "",
+        autocommit=True,
     )
-    with psycopg.connect(str(admin_dsn), autocommit=True) as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM pg_database WHERE datname = %s", (test_db,)
-        ).fetchone()
-        if not exists:
-            conn.execute(f'CREATE DATABASE "{test_db}"')
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA "
+                "WHERE SCHEMA_NAME = %s",
+                (test_db,),
+            )
+            if cur.fetchone() is None:
+                cur.execute(
+                    f"CREATE DATABASE `{test_db}` "
+                    "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+                )
+    finally:
+        conn.close()
 
 
 _dev_url = _resolve_database_url()

@@ -17,7 +17,7 @@ from app.core.config import Settings
 
 _BASE_KWARGS = {
     "PROJECT_NAME": "Memo",
-    "DATABASE_URL": "postgresql://postgres:strongpass@localhost:5432/app",
+    "DATABASE_URL": "mysql+pymysql://memo:strongpass@127.0.0.1:3306/app",
     "FIRST_SUPERUSER_PASSWORD": "strong-superuser-pass",
 }
 

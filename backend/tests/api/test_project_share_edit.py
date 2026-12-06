@@ -410,13 +410,13 @@ def test_legacy_inverted_dates(
 def test_milestones_json_null_returns_empty_list(
     authed_client: TestClient, proj: dict[str, Any]
 ) -> None:  # R25
-    """AC31：库里 milestones 为 JSONB JSON null 时 /snapshot 与 /projects 200，值为 []。"""
+    """AC31：库里 milestones 为 JSON JSON null 时 /snapshot 与 /projects 200，值为 []。"""
     from sqlalchemy import text
 
     pid = proj["id"]
     with Session(engine) as session:
         session.execute(
-            text("UPDATE project SET milestones = 'null'::jsonb WHERE id = CAST(:id AS uuid)"),
+            text("UPDATE project SET milestones = 'null' WHERE id = :id"),
             {"id": pid},
         )
         session.commit()
@@ -430,7 +430,7 @@ def test_milestones_json_null_returns_empty_list(
     finally:
         with Session(engine) as session:
             session.execute(
-                text("UPDATE project SET milestones = '[]'::jsonb WHERE id = CAST(:id AS uuid)"),
+                text("UPDATE project SET milestones = CAST('[]' AS JSON) WHERE id = :id"),
                 {"id": pid},
             )
             session.commit()

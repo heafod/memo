@@ -48,10 +48,10 @@ def nonce_for(user_id: uuid.UUID, intent_id: str) -> uuid.UUID | None:
         return None
 
 
-def lock_key(user_id: uuid.UUID, nonce: uuid.UUID) -> int:
-    return int.from_bytes(
-        hashlib.sha256(user_id.bytes + nonce.bytes).digest()[:8], signed=True
-    )
+def lock_name(user_id: uuid.UUID, nonce: uuid.UUID) -> str:
+    """MySQL GET_LOCK name (≤64 chars) derived from account + nonce."""
+    digest = hashlib.sha256(f"{user_id}.{nonce}".encode()).hexdigest()[:56]
+    return f"memo_ci_{digest}"
 
 
 @contextmanager
@@ -72,11 +72,12 @@ def intent_session(
         event.listen(connection, "before_execute", refuse_reconnect)
         acquired = False
         try:
-            acquired = bool(
+            acquired = (
                 connection.scalar(
-                    text("SELECT pg_try_advisory_lock(:key)"),
-                    {"key": lock_key(user_id, nonce)},
+                    text("SELECT GET_LOCK(:name, 0)"),
+                    {"name": lock_name(user_id, nonce)},
                 )
+                == 1
             )
             connection.commit()
             with Session(connection, expire_on_commit=False) as session:
@@ -86,8 +87,8 @@ def intent_session(
                 try:
                     connection.rollback()
                     connection.execute(
-                        text("SELECT pg_advisory_unlock(:key)"),
-                        {"key": lock_key(user_id, nonce)},
+                        text("SELECT RELEASE_LOCK(:name)"),
+                        {"name": lock_name(user_id, nonce)},
                     )
                     connection.commit()
                 except Exception:
