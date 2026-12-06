@@ -27,12 +27,12 @@
 - 原型 `prototype/` 保持零依赖（原生 ES 模块 + CSS，只读转换源）——原「不引入 UI 框架与运行时依赖」约束收缩为仅适用原型（2026-10-12）
 - Node.js 18+（`.nvmrc` 固定 22）
 - 代码检查与格式化遵循现有 ESLint / Prettier 配置，CI 保持绿
-- 前端原型先行（`prototype/`，UX 参考与设计稿转换源）；产品交付后端与持久化数据库（技术决策：FastAPI + PostgreSQL，自托管 Docker，首版不做离线）
+- 前端原型先行（`prototype/`，UX 参考与设计稿转换源）；产品交付后端与持久化数据库（技术决策：FastAPI + MySQL 8.0，自托管 Docker，首版不做离线；2026-10-11 曾定为 PostgreSQL，2026-12-06 换引擎）
 
 ## 未决问题
 
-- 数据持久化方案（本地存储还是服务端 API）何时引入？——已决策：FastAPI + PostgreSQL，并入本意图链（001-spec）。
-- 后端技术栈、数据库、部署形态、离线支持？——已决策（2026-10-11）：Python（FastAPI）、PostgreSQL、自托管 Docker、首版不做离线。
+- 数据持久化方案（本地存储还是服务端 API）何时引入？——已决策：FastAPI + PostgreSQL，并入本意图链（001-spec）；现行引擎 MySQL 8.0（2026-12-06）。
+- 后端技术栈、数据库、部署形态、离线支持？——已决策（2026-10-11）：Python（FastAPI）、PostgreSQL、自托管 Docker、首版不做离线；数据库现行为 MySQL 8.0（2026-12-06）。
 - 是否需要多人协作能力（实时同步、权限），还是长期保持单人工具？
 - 移动端适配的优先级如何？
 - 生产前端技术栈？——发起人期望组件体系（shadcn 类，倾向 Vite + React + TypeScript + Tailwind CSS + TanStack Query 数据层）、后端 FastAPI 最新稳定版；定型于规格阶段工程视角审查（高风险咨询技术负责人），2026-10-12 提出。

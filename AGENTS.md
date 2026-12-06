@@ -60,7 +60,7 @@
 
 ## 架构
 
-- `backend/` 生产后端（FastAPI + SQLModel + PostgreSQL）：
+- `backend/` 生产后端（FastAPI + SQLModel + MySQL 8.0）：
   - `app/main.py` 入口；`app/api/routes/` 认证、快照与各实体写端点；`app/alembic/` 迁移；`app/initial_data.py` 幂等种子
   - `scripts/prestart.sh`（迁移 + 种子）、`scripts/verify-compose.sh`（R14 部署实测）、`scripts/check-chinese-detail.sh`（R8 扫描）
   - 镜像卷：`app-db-data`（库）、`app-files-data`（上传内容，元数据入库）

@@ -1,6 +1,6 @@
 """偏好路由（R7：per-user 服务端持久化；管理员行 data 含 ``workspace`` 键，单例语义）。
 
-JSONB 整体读写（不新增表、不做 schema 校验——取舍记入 PR 描述风险评估）。
+JSON 整体读写（不新增表、不做 schema 校验——取舍记入 PR 描述风险评估）。
 """
 
 from fastapi import APIRouter

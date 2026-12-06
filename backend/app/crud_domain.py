@@ -205,7 +205,7 @@ class ProjectKeyConflict(Exception):
 def flush_new_project(session: Session, project: Project) -> None:
     """把新项目 flush 进当前事务；撞 ``ix_project_key`` 时抛 ``ProjectKeyConflict``。
 
-    使用 SAVEPOINT，避免 Postgres 约束冲突中止整个事务（P19-AC2）。
+    使用 SAVEPOINT，避免 MySQL 约束冲突中止整个事务（P19-AC2）。
     """
     try:
         with session.begin_nested():

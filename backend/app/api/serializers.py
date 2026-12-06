@@ -68,7 +68,7 @@ def project_public(session: Session, project: Project) -> ProjectPublic:
         start=project.start,
         fav=project.fav,
         desc=project.desc,
-        milestones=project.milestones or [],  # AC31：JSONB JSON null → []
+        milestones=project.milestones or [],  # AC31：JSON JSON null → []
         private=project.private,
         archived=project.archived,
         last_active_at=project.last_active_at,

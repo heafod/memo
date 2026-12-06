@@ -6,7 +6,7 @@
 #
 # 行为：
 # - 以独立 compose 项目名（默认 memo-verify-<时间戳>）+ 自动生成的 env 文件驱动
-#   仓库根 compose.yml（不叠加 compose.override.yml，避免占用宿主 5432/8000；
+#   仓库根 compose.yml（不叠加 compose.override.yml，避免占用宿主 3306/8000；
 #   前端端口默认 18080，可用 VERIFY_PORT 覆盖）；不读写仓库根 .env；
 # - compose 调用一律经 `env -u` 剥离调用方 shell 中同名变量（compose 中 shell
 #   环境优先于 --env-file），保证只用本脚本生成的 env 文件；
@@ -30,7 +30,7 @@ READY_TIMEOUT="${VERIFY_READY_TIMEOUT:-240}"
 PRESTART_TIMEOUT="${VERIFY_PRESTART_TIMEOUT:-180}"
 POLL_INTERVAL="${VERIFY_POLL_INTERVAL:-3}"
 # env 文件中的全部变量：compose 调用前从进程环境剥离
-ENV_FILE_VARS=(PROJECT_NAME SECRET_KEY POSTGRES_PASSWORD FIRST_SUPERUSER FIRST_SUPERUSER_PASSWORD FRONTEND_PORT FASTAPI_ENV DATABASE_URL)
+ENV_FILE_VARS=(PROJECT_NAME SECRET_KEY MYSQL_ROOT_PASSWORD MYSQL_PASSWORD FIRST_SUPERUSER FIRST_SUPERUSER_PASSWORD FRONTEND_PORT FASTAPI_ENV DATABASE_URL)
 
 declare -a RESULTS=()
 FAILED=0
@@ -49,7 +49,8 @@ write_env() { # write_env <文件> <管理员用户名> <管理员密码>
   cat >"$1" <<ENV
 PROJECT_NAME=Memo
 SECRET_KEY=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')
-POSTGRES_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_urlsafe(16))')
+MYSQL_ROOT_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_urlsafe(16))')
+MYSQL_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_urlsafe(16))')
 FIRST_SUPERUSER=$2
 FIRST_SUPERUSER_PASSWORD=$3
 FRONTEND_PORT=${PORT}

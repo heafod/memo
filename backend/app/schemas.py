@@ -139,7 +139,7 @@ _Date = date
 class MilestoneIn(BaseModel):
     """里程碑入参（PR-15b，R25）：只有名称与日期两个字段，不允许额外字段。
 
-    名称去掉首尾空格后 1–80 字；日期按 ISO 字符串落 JSONB，与现有数据
+    名称去掉首尾空格后 1–80 字；日期按 ISO 字符串落 JSON，与现有数据
     ``{name, date}`` 同形，``ProjectPublic.milestones`` 输出形状不变。
     """
 
@@ -210,7 +210,7 @@ class ProjectUpdate(BaseModel):
         cls, value: list[MilestoneIn] | None
     ) -> list[MilestoneIn] | None:
         # AC16（PR-15b，R25）：不传 milestones 时校验器不运行；显式传 null 返回 422，
-        # 避免把 JSONB 写成 null 让 /snapshot 500。
+        # 避免把 JSON 写成 null 让 /snapshot 500。
         if value is None:
             raise ValueError("milestones 不能为 null")
         return value
@@ -433,7 +433,7 @@ class SavedViewCreate(BaseModel):
     """保存视图创建载荷（R18：命名 + 布局 + 过滤条件；排序与分组不收）。
 
     filters 只做「对象数组」轻校验（结构以原型为源，不逐键 schema 化——
-    口径同 PR-4 偏好 JSONB 取舍）。
+    口径同 PR-4 偏好 JSON 取舍）。
     """
 
     project_id: uuid.UUID

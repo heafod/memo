@@ -8,7 +8,10 @@
    ``app.core.config.settings`` 于首次 import 时读取，conftest 必先于
    ``from app...`` 执行；
 2. 派生测试库不存在时自动创建（本地开发免手工建库；CI 用一次性 service
-   容器，派生库为 ``app_test``，同样自动创建）。
+   容器，派生库为 ``app_test``，同样自动创建）。若环境或仓库根 ``.env``
+   提供 ``MYSQL_ROOT_PASSWORD``，用 root 在同主机创建该库并 ``GRANT``
+   给 ``DATABASE_URL`` 中的应用用户；测试连接仍使用该应用用户，不改用 root。
+   无 root 密码时回退为应用用户自行 ``CREATE DATABASE``（需具备相应权限）。
 
 DATABASE_URL 的解析顺序与 ``app.core.config.Settings`` 保持一致：
 先取进程环境变量；缺省时回退仓库根 ``.env``（pydantic-settings 同款
@@ -19,10 +22,11 @@ import os
 import re
 from pathlib import Path
 
-import psycopg
-from pydantic import PostgresDsn
+from sqlalchemy.engine.url import make_url
 
-_DEFAULT_DEV_URL = "postgresql://postgres:changethis@localhost:5432/app"
+from tests.mysql_isolation import ensure_isolated_database
+
+_DEFAULT_DEV_URL = "mysql+pymysql://memo:changethis@127.0.0.1:3306/app"
 _REPO_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
 
 _VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -61,41 +65,20 @@ def _resolve_database_url() -> str:
 
 
 def _derive_test_url(dev_url: str) -> tuple[str, str]:
-    parsed = PostgresDsn(dev_url)
-    host = parsed.hosts()[0]
-    dev_db = (parsed.path or "").lstrip("/")
+    parsed = make_url(dev_url)
+    dev_db = parsed.database
     if not dev_db:
         raise ValueError(f"DATABASE_URL 缺少库名，无法派生测试库：{dev_url}")
     test_db = f"{dev_db}_test"
-    test_url = PostgresDsn.build(
-        scheme=parsed.scheme,
-        username=host["username"],
-        password=host["password"],
-        host=host["host"],
-        port=host["port"],
-        path=test_db,
-    )
-    return str(test_url), test_db
+    test_url = parsed.set(database=test_db).render_as_string(hide_password=False)
+    # SQLAlchemy may omit driver; keep mysql+pymysql
+    if test_url.startswith("mysql://"):
+        test_url = test_url.replace("mysql://", "mysql+pymysql://", 1)
+    return test_url, test_db
 
 
 def _ensure_test_database(dev_url: str, test_db: str) -> None:
-    # CREATE DATABASE 不能在事务内执行（autocommit）；连到 postgres 维护库。
-    parsed = PostgresDsn(dev_url)
-    host = parsed.hosts()[0]
-    admin_dsn = PostgresDsn.build(
-        scheme="postgresql",
-        username=host["username"],
-        password=host["password"],
-        host=host["host"],
-        port=host["port"],
-        path="postgres",
-    )
-    with psycopg.connect(str(admin_dsn), autocommit=True) as conn:
-        exists = conn.execute(
-            "SELECT 1 FROM pg_database WHERE datname = %s", (test_db,)
-        ).fetchone()
-        if not exists:
-            conn.execute(f'CREATE DATABASE "{test_db}"')
+    ensure_isolated_database(dev_url, test_db)
 
 
 _dev_url = _resolve_database_url()

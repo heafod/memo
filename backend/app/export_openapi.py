@@ -20,7 +20,7 @@ _EXPORT_ENV = {
     "API_PREFIX": "/api",
     "FASTAPI_ENV": "development",
     "SECRET_KEY": "openapi-export-placeholder",
-    "DATABASE_URL": "postgresql://openapi:openapi@localhost:5432/openapi",
+    "DATABASE_URL": "mysql+pymysql://openapi:openapi@127.0.0.1:3306/openapi",
 }
 
 

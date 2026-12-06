@@ -1,7 +1,7 @@
 [project]
 name = "app"
 version = "0.1.0"
-description = "Memo 后端服务（FastAPI + PostgreSQL）"
+description = "Memo 后端服务（FastAPI + MySQL 8.0）"
 requires-python = ">=3.14,<4.0"
 dependencies = [
     "fastapi[standard]>=0.141.1,<1.0.0",
@@ -9,7 +9,8 @@ dependencies = [
     "pydantic>=2.13.5",
     "alembic>=1.19.1,<2.0.0",
     "httpx<1.0.0,>=0.25.1",
-    "psycopg[binary]>=3.3.6,<4.0.0",
+    "pymysql>=1.1.1,<2.0.0",
+    "cryptography>=44.0.0",
     "sqlmodel>=0.0.46,<1.0.0",
     "pydantic-settings<3.0.0,>=2.2.1",
     "sentry-sdk[fastapi]>=2.70.0,<3.0.0",

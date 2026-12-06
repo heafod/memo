@@ -1,8 +1,9 @@
 import warnings
 from typing import Literal
 
-from pydantic import HttpUrl, PostgresDsn, field_validator, model_validator
+from pydantic import AnyUrl, HttpUrl, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine.url import make_url
 
 
 class Settings(BaseSettings):
@@ -16,7 +17,7 @@ class Settings(BaseSettings):
     PROJECT_NAME: str
     SECRET_KEY: str
     FASTAPI_ENV: Literal["development", "production", "staging"] | None = None
-    DATABASE_URL: PostgresDsn
+    DATABASE_URL: AnyUrl
     # 生产前端与后端不同源时（本地 Vite 开发）的 CORS 白名单来源
     FRONTEND_HOST: str = "http://localhost:5173"
     # 上传文件内容存储目录（R4b；compose 卷挂载于此，元数据入库）
@@ -28,12 +29,16 @@ class Settings(BaseSettings):
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod
-    def _use_psycopg_driver(cls, value: str | PostgresDsn) -> str:
+    def _use_pymysql_driver(cls, value: str | AnyUrl) -> str:
         database_url = str(value)
-        for scheme in ("postgres://", "postgresql://"):
+        for scheme in ("mysql://", "mariadb://"):
             if database_url.startswith(scheme):
-                return database_url.replace(scheme, "postgresql+psycopg://", 1)
-        return database_url
+                return database_url.replace(scheme, "mysql+pymysql://", 1)
+        if database_url.startswith("mysql+pymysql://"):
+            return database_url
+        raise ValueError(
+            "DATABASE_URL 须为 MySQL 连接串（mysql:// 或 mysql+pymysql://）"
+        )
 
     def _check_default_secret(self, var_name: str, value: str | None) -> None:
         if value == "changethis":
@@ -52,8 +57,8 @@ class Settings(BaseSettings):
         self._check_default_secret(
             "FIRST_SUPERUSER_PASSWORD", self.FIRST_SUPERUSER_PASSWORD
         )
-        for host in self.DATABASE_URL.hosts():
-            self._check_default_secret("DATABASE_URL password", host["password"])
+        password = make_url(str(self.DATABASE_URL)).password
+        self._check_default_secret("DATABASE_URL password", password)
         return self
 
 

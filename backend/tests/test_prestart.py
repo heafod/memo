@@ -60,7 +60,11 @@ REPO_ROOT = BACKEND_DIR.parent
 _BASE = {
     "PROJECT_NAME": "Memo",
     "SECRET_KEY": "strong-secret-value",
-    "DATABASE_URL": "postgresql://postgres:strongpass@localhost:5432/app",
+    # Prefer the suite / CI DATABASE_URL so wait_for_db hits the live MySQL.
+    "DATABASE_URL": os.environ.get(
+        "DATABASE_URL",
+        "mysql+pymysql://memo:strongpass@127.0.0.1:3306/app",
+    ),
 }
 
 
@@ -140,6 +144,9 @@ def test_missing_admin_vars_raw_check() -> None:  # R14, R12
 
 def _run_pre_start(env_overrides: dict[str, str | None]) -> subprocess.CompletedProcess:
     env = dict(os.environ)
+    # Hermetic defaults so ambient SECRET_KEY/DATABASE_URL from the shell cannot
+    # mask the case under test (CI already sets strong values; local shells may not).
+    env.update(_BASE)
     for key, value in env_overrides.items():
         if value is None:
             env.pop(key, None)
@@ -301,7 +308,8 @@ def test_env_example_placeholders_only() -> None:  # R14, R12
     assert env["FIRST_SUPERUSER_PASSWORD"] == ""
     # 密钥类只允许被拒的占位值 changethis（非 development 拒绝启动）
     assert env["SECRET_KEY"] == "changethis"
-    assert env["POSTGRES_PASSWORD"] == "changethis"
+    assert env["MYSQL_PASSWORD"] == "changethis"
+    assert env["MYSQL_ROOT_PASSWORD"] == "changethis"
 
 
 # ---------- 编排静态校验（compose.yml） ----------
@@ -314,7 +322,7 @@ def _compose() -> dict:
 def test_compose_prestart_wiring() -> None:  # R14
     services = _compose()["services"]
     assert set(services) == {"db", "prestart", "backend", "frontend"}
-    assert "pg_isready" in " ".join(services["db"]["healthcheck"]["test"])
+    assert "mysqladmin" in " ".join(services["db"]["healthcheck"]["test"])
 
     prestart = services["prestart"]
     assert prestart["image"] == services["backend"]["image"]
@@ -345,7 +353,8 @@ def test_compose_env_and_volumes() -> None:  # R14, R4b, R10
         for key in env:
             assert key in Settings.model_fields, key
     assert set(compose["volumes"]) == {"app-db-data", "app-files-data"}
-    assert "app-db-data:/var/lib/postgresql" in services["db"]["volumes"]
+    assert "app-db-data:/var/lib/mysql" in services["db"]["volumes"]
+    assert services["db"]["image"] == "mysql:8.0.46"
     assert "app-files-data:/data/files" in services["backend"]["volumes"]
 
 

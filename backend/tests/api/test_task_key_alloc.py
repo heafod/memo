@@ -16,7 +16,7 @@ from app.models import Project
 
 
 def test_next_task_key_blocks_on_held_project_lock(authed_client: TestClient) -> None:
-    """已持有项目行锁时，另一会话的 next_task_key 等到 lock_timeout（证明 FOR UPDATE）。"""
+    """已持有项目行锁时，另一会话的 next_task_key 等到 innodb_lock_wait_timeout（证明 FOR UPDATE）。"""
     tag = uuid.uuid4().hex[:6].upper()
     resp = authed_client.post(
         "/api/projects", json={"key": f"L{tag}", "name": f"lock {tag}"}
@@ -30,7 +30,8 @@ def test_next_task_key_blocks_on_held_project_lock(authed_client: TestClient) ->
             first = next_task_key(holder, project)
             assert first.endswith("-1")
             with Session(engine) as waiter:
-                waiter.execute(text("SET lock_timeout = '300ms'"))
+                # MySQL: innodb_lock_wait_timeout (seconds). PostgreSQL used lock_timeout.
+                waiter.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
                 other = waiter.get(Project, pid)
                 assert other is not None
                 with pytest.raises(OperationalError):
