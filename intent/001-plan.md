@@ -23,6 +23,7 @@ compose.override.yml
 .github/scripts/check-r-refs.sh
 AGENTS.md
 README.md
+docs/mcp.md
 .gitignore
 ```
 
@@ -70,6 +71,9 @@ README.md
 21. **PR-17 抽屉与菜单写齐**（R4 补、R26、R27，依赖 13a；子任务/反应含后端路由+测试）：抽屉属性写、菜单 Move/Copy link、反应、子任务。
 22. **PR-18 打磨与运维债**（R28，以及 R4b / R6 / R4 打磨句，依赖 13a）：任务与项目复制（R28）、搜索结果高亮、文件删除、抽屉全屏与复制链接；分支保护由用户或管理员在 GitHub 开，PR 只在 README / AGENTS 写明建议的 required checks 名单。
 
+
+20. **官方 MCP 首刀**（R30）：在 backend 增加 stdio MCP 附加进程，工具只调本实例 HTTP API；更新规格 R30、README/docs 启动连接说明与契约测试；不修 login500，不直写库。不触保护路径（若后续 PR 文身需列保护路径变更则另卡）。
+
 ## 风险（含审问三问）
 
 - **可能破坏什么**：`prototype/`、`docs/`、`skills/` 全程不动，对现有仓库零侵入；风险集中在四处——FastAPI 最新稳定版与模板的差异面（**PR-2 适配清单承接**：uv.lock 真锁、Python 3.14、剥离邮件/Vue 后验证）、设计稿 → shadcn 组件的保真映射（**PR-8 映射表承接**）、TanStack Query 客户端缓存与 last-write-wins 服务端语义的交互（**PR-8 全局失效约定承接**）、ardot H2D 转换的四类已知系统性缺陷（实测：进度条比例、图标退化、抽屉残留、无效资产——**PR-1a 流水线 DoD 承接**）。
@@ -82,6 +86,7 @@ README.md
 - R10 / R15：alembic 升降级可重复执行测试；容器重启后 snapshot 数据与上传文件仍在。
 - R8：服务端错误 detail 首版固定中文（PR-3 错误路径断言）。
 - R11：OpenAPI 契约覆盖全部读写面；快照测试含种子实体计数断言（≤100 成员、≤2000 任务）；响应体 ≤5MB 与 p95 ≤500ms 为部署验证项，不做 CI 断言。
+- R30：MCP 工具发现；未认证业务调用失败（中文）；认证后 me/snapshot 与 HTTP 一致；经意图流建项目+建任务后同实例 HTTP snapshot 可见；工具清单无直连库/SQL/绕过鉴权。
 - R12：认证例外断言（未认证 401 / 登录 200）；密码策略校验；Cookie 属性断言。
 - R13：`initial_data.py` 连跑两次无重复且含 notifs / activity。
 - R14：CI compose 冒烟三断言（401 / 200 / 200）。

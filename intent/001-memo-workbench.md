@@ -27,6 +27,7 @@
 - 原型 `prototype/` 保持零依赖（原生 ES 模块 + CSS，只读转换源）——原「不引入 UI 框架与运行时依赖」约束收缩为仅适用原型（2026-10-12）
 - Node.js 18+（`.nvmrc` 固定 22）
 - 代码检查与格式化遵循现有 ESLint / Prettier 配置，CI 保持绿
+- 其他 Agent 可通过本产品官方 MCP（stdio）以现有账号操作 memo 本身（R30；不取代 REST）
 - 前端原型先行（`prototype/`，UX 参考与设计稿转换源）；产品交付后端与持久化数据库（技术决策：FastAPI + MySQL 8.0，自托管 Docker，首版不做离线；2026-10-11 曾定为 PostgreSQL，2026-12-06 换引擎）
 
 ## 未决问题

@@ -22,7 +22,8 @@
 ### 后端（`backend/`）
 
 - 依赖：`uv sync --frozen`（真锁 `backend/uv.lock`）
-- 开发：`uv run fastapi dev`（需根 `.env`；`FASTAPI_ENV=development` 时暴露 `/api/openapi.json`）
+- 开发：`uv run fastapi dev`
+- MCP（R30，stdio）：`MEMO_MCP_API_BASE=http://127.0.0.1:8000 uv run python -m app.mcp`（见 `docs/mcp.md`）（需根 `.env`；`FASTAPI_ENV=development` 时暴露 `/api/openapi.json`）
 - 迁移 + 种子：`uv run bash scripts/prestart.sh`
 - 测试：`uv run bash scripts/test.sh`（或 `scripts/tests-start.sh`）；CI 固定 `FASTAPI_ENV=development`
 - Lint：`uv run bash scripts/lint.sh`
