@@ -12,6 +12,7 @@
 intent/design/001/**
 intent/001-spec.md
 intent/001-plan.md
+intent/001-memo-workbench.md
 backend/**
 frontend/**
 compose.yml
