@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -44,9 +44,12 @@ def set_session(session: MemoHttpSession | None) -> None:
 
 def _call(
     method: str, path: str, *, json: Any | None = None, require_auth: bool = True
-) -> Any:
+) -> dict[str, Any]:
     try:
-        return get_session().request(method, path, json=json, require_auth=require_auth)
+        return cast(
+            dict[str, Any],
+            get_session().request(method, path, json=json, require_auth=require_auth),
+        )
     except MemoApiError as exc:
         raise ToolError(exc.message) from exc
 

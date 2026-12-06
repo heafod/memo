@@ -1,4 +1,4 @@
-"""MCP 首刀工具验收（R30 / MCP-AC1–AC8 可自动化部分）。
+"""MCP 首刀工具验收（MCP-AC1–AC8 可自动化部分）。
 
 覆盖：工具发现；未认证拒绝；认证后 me/snapshot 与 HTTP 口径一致；经 MCP
 意图流建项目并建任务后，同会话 HTTP snapshot 可读到。不含直连库工具。
@@ -79,7 +79,7 @@ def _tool_payload(result: object) -> object:
     return json.loads(text) if text else None
 
 
-def test_lists_required_tools_with_schemas() -> None:  # R30 MCP-AC1
+def test_lists_required_tools_with_schemas() -> None:  # MCP-AC1
     tools = asyncio.run(mcp_server.mcp.list_tools())
     names = {t.name for t in tools}
     assert REQUIRED_TOOLS <= names
@@ -91,7 +91,7 @@ def test_lists_required_tools_with_schemas() -> None:  # R30 MCP-AC1
             assert frag not in tool.name.lower()
 
 
-def test_tool_list_has_no_db_bypass_tools() -> None:  # R30 MCP-AC6
+def test_tool_list_has_no_db_bypass_tools() -> None:  # MCP-AC6
     tools = asyncio.run(mcp_server.mcp.list_tools())
     blob = " ".join(
         f"{t.name} {t.description or ''} {json.dumps(t.input_schema, ensure_ascii=False)}"
@@ -103,7 +103,7 @@ def test_tool_list_has_no_db_bypass_tools() -> None:  # R30 MCP-AC6
 
 def test_business_tools_reject_unauthenticated(
     mcp_http: MemoHttpSession,
-) -> None:  # R30 MCP-AC2
+) -> None:  # MCP-AC2
     assert not mcp_http.has_session()
     for name, arguments in (
         ("memo_auth_me", {}),
@@ -118,7 +118,7 @@ def test_business_tools_reject_unauthenticated(
         assert SESSION_COOKIE_NAME not in msg
 
 
-def test_login_me_snapshot_match_http(mcp_http: MemoHttpSession) -> None:  # R30 MCP-AC3
+def test_login_me_snapshot_match_http(mcp_http: MemoHttpSession) -> None:  # MCP-AC3
     login = _call(
         "memo_auth_login",
         {
@@ -144,7 +144,7 @@ def test_login_me_snapshot_match_http(mcp_http: MemoHttpSession) -> None:  # R30
 
 def test_create_project_and_task_visible_on_http_snapshot(
     mcp_http: MemoHttpSession,
-) -> None:  # R30 MCP-AC4 MCP-AC5 MCP-AC8
+) -> None:  # MCP-AC4 MCP-AC5 MCP-AC8
     _call(
         "memo_auth_login",
         {
@@ -218,7 +218,7 @@ def test_create_project_and_task_visible_on_http_snapshot(
 
 def test_login_failure_is_chinese_without_secrets(
     mcp_http: MemoHttpSession,
-) -> None:  # R30 MCP-AC2
+) -> None:  # MCP-AC2
     with pytest.raises(ToolError) as excinfo:
         _call(
             "memo_auth_login",
