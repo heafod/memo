@@ -8,7 +8,10 @@
    ``app.core.config.settings`` 于首次 import 时读取，conftest 必先于
    ``from app...`` 执行；
 2. 派生测试库不存在时自动创建（本地开发免手工建库；CI 用一次性 service
-   容器，派生库为 ``app_test``，同样自动创建）。
+   容器，派生库为 ``app_test``，同样自动创建）。若环境或仓库根 ``.env``
+   提供 ``MYSQL_ROOT_PASSWORD``，用 root 在同主机创建该库并 ``GRANT``
+   给 ``DATABASE_URL`` 中的应用用户；测试连接仍使用该应用用户，不改用 root。
+   无 root 密码时回退为应用用户自行 ``CREATE DATABASE``（需具备相应权限）。
 
 DATABASE_URL 的解析顺序与 ``app.core.config.Settings`` 保持一致：
 先取进程环境变量；缺省时回退仓库根 ``.env``（pydantic-settings 同款
@@ -73,12 +76,59 @@ def _derive_test_url(dev_url: str) -> tuple[str, str]:
     return test_url, test_db
 
 
+_IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _quote_ident(name: str) -> str:
+    if not _IDENT_RE.match(name):
+        raise ValueError(f"非法 MySQL 标识符：{name!r}")
+    return f"`{name}`"
+
+
+def _load_root_password() -> str | None:
+    if os.environ.get("MYSQL_ROOT_PASSWORD"):
+        return os.environ["MYSQL_ROOT_PASSWORD"]
+    dotenv = _load_dotenv(_REPO_ROOT_ENV)
+    return dotenv.get("MYSQL_ROOT_PASSWORD") or None
+
+
 def _ensure_test_database(dev_url: str, test_db: str) -> None:
     # CREATE DATABASE 不能在事务内执行（autocommit）；连到无库名的服务器。
     parsed = make_url(dev_url)
+    host = parsed.host or "127.0.0.1"
+    port = parsed.port or 3306
+    db_ident = _quote_ident(test_db)
+    create_sql = (
+        f"CREATE DATABASE IF NOT EXISTS {db_ident} "
+        "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+    )
+    root_password = _load_root_password()
+    if root_password:
+        app_user = parsed.username
+        if not app_user or not _IDENT_RE.match(app_user):
+            raise ValueError(f"无法为测试库授权：非法应用用户名：{app_user!r}")
+        conn = pymysql.connect(
+            host=host,
+            port=port,
+            user="root",
+            password=root_password,
+            autocommit=True,
+        )
+        try:
+            with conn.cursor() as cur:
+                cur.execute(create_sql)
+                cur.execute(
+                    f"GRANT ALL PRIVILEGES ON {db_ident}.* TO %s@%s",
+                    (app_user, "%"),
+                )
+                cur.execute("FLUSH PRIVILEGES")
+        finally:
+            conn.close()
+        return
+
     conn = pymysql.connect(
-        host=parsed.host or "127.0.0.1",
-        port=parsed.port or 3306,
+        host=host,
+        port=port,
         user=parsed.username,
         password=parsed.password or "",
         autocommit=True,
@@ -91,10 +141,7 @@ def _ensure_test_database(dev_url: str, test_db: str) -> None:
                 (test_db,),
             )
             if cur.fetchone() is None:
-                cur.execute(
-                    f"CREATE DATABASE `{test_db}` "
-                    "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
-                )
+                cur.execute(create_sql)
     finally:
         conn.close()
 

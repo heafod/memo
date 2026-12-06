@@ -67,6 +67,9 @@ jobs:
       PROJECT_NAME: Memo
       SECRET_KEY: ci-only-not-a-production-secret
       DATABASE_URL: mysql+pymysql://memo:ci-memo-not-a-secret@127.0.0.1:3306/app
+      # 与上方 service 相同的 CI 一次性占位值，供 tests/conftest.py
+      # 用 root 创建隔离库 app_test 并授权给 memo；测试仍以 memo 连接 app_test。
+      MYSQL_ROOT_PASSWORD: ci-root-not-a-secret
       # PR-7：prestart 要求管理员变量显式提供且符合 R12 密码策略。
       # 以下为 CI 一次性测试库专用占位值，非真实凭据，不得用于任何部署环境。
       FIRST_SUPERUSER: admin@example.com
