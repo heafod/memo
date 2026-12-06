@@ -26,38 +26,49 @@ import uuid
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import CHAR, JSON, CheckConstraint, Column, Double, Text, TypeDecorator, UniqueConstraint, text
+from sqlalchemy import (
+    CHAR,
+    JSON,
+    CheckConstraint,
+    Column,
+    Double,
+    Text,
+    TypeDecorator,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy import DateTime as SADateTime
+from sqlalchemy.dialects.mysql import DATETIME as MySQL_DATETIME
+from sqlalchemy.engine import Dialect
+from sqlalchemy.types import TypeEngine
 from sqlmodel import Field, SQLModel
 
 
-class UuidChar(TypeDecorator):
+class UuidChar(TypeDecorator[uuid.UUID]):
     """CHAR(36) canonical lowercase hyphenated UUID text, collation ascii_bin."""
 
     impl = CHAR(36)
     cache_ok = True
 
-    def load_dialect_impl(self, dialect):  # type: ignore[override]
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
         return dialect.type_descriptor(CHAR(36, collation="ascii_bin"))
 
-    def process_bind_param(self, value, dialect):  # type: ignore[override]
+    def process_bind_param(
+        self, value: uuid.UUID | str | None, dialect: Dialect
+    ) -> str | None:
         if value is None:
             return None
         if isinstance(value, uuid.UUID):
             return str(value)
         return str(uuid.UUID(str(value)))
 
-    def process_result_value(self, value, dialect):  # type: ignore[override]
+    def process_result_value(self, value: Any, dialect: Dialect) -> uuid.UUID | None:
         if value is None:
             return None
         return uuid.UUID(str(value))
 
 
-
-from datetime import timezone as _tz
-from sqlalchemy.dialects.mysql import DATETIME as MySQL_DATETIME
-
-
-class MemoUTCDateTime(TypeDecorator):
+class MemoUTCDateTime(TypeDecorator[datetime]):
     """UTC-aware datetime with MySQL DATETIME(6) fractional seconds."""
 
     impl = MySQL_DATETIME
@@ -66,14 +77,14 @@ class MemoUTCDateTime(TypeDecorator):
     def __init__(self) -> None:
         super().__init__(fsp=6)
 
-    def load_dialect_impl(self, dialect):  # type: ignore[override]
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
         if dialect.name == "mysql":
             return dialect.type_descriptor(MySQL_DATETIME(fsp=6))
-        from sqlalchemy import DateTime as SADateTime
-
         return dialect.type_descriptor(SADateTime(timezone=True))
 
-    def process_bind_param(self, value, dialect):  # type: ignore[override]
+    def process_bind_param(
+        self, value: datetime | None, dialect: Dialect
+    ) -> datetime | None:
         if value is None:
             return None
         if value.utcoffset() is None:
@@ -81,14 +92,16 @@ class MemoUTCDateTime(TypeDecorator):
                 "Datetime values must have timezone information. "
                 "Use datetime.now(timezone.utc)."
             )
-        return value.astimezone(_tz.utc)
+        return value.astimezone(UTC)
 
-    def process_result_value(self, value, dialect):  # type: ignore[override]
+    def process_result_value(
+        self, value: datetime | None, dialect: Dialect
+    ) -> datetime | None:
         if value is None:
             return None
         if value.utcoffset() is None:
-            return value.replace(tzinfo=_tz.utc)
-        return value.astimezone(_tz.utc)
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
 
 def get_datetime_utc() -> datetime:
@@ -114,7 +127,9 @@ class Team(SQLModel, table=True):
 
     __tablename__ = "team"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     name: str = Field(max_length=120)
@@ -128,21 +143,27 @@ class Member(SQLModel, table=True):
 
     __tablename__ = "member"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     name: str = Field(max_length=120)
     email: str = Field(unique=True, index=True, max_length=255)
     role: str = Field(default="Member", max_length=16)  # Owner/Admin/Member/Guest
     team_id: uuid.UUID | None = Field(
-        default=None, foreign_key="team.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="team.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     title: str = Field(default="", max_length=120)
     avatar_color: str = Field(default="#3B82C4", max_length=32)
     status: str = Field(default="active", max_length=16)  # active/invited
     timezone: str = Field(default="", max_length=64)
-    last_active_at: datetime | None = Field(default=None,
+    last_active_at: datetime | None = Field(
+        default=None,
         sa_type=MemoUTCDateTime,
     )
 
@@ -152,7 +173,9 @@ class Project(SQLModel, table=True):
 
     __tablename__ = "project"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     key: str = Field(unique=True, index=True, max_length=16)
@@ -163,11 +186,17 @@ class Project(SQLModel, table=True):
     icon: str | None = Field(default=None, max_length=64)
     color: str | None = Field(default=None, max_length=32)
     team_id: uuid.UUID | None = Field(
-        default=None, foreign_key="team.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="team.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     lead_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     due: date | None = Field(default=None)
@@ -177,7 +206,8 @@ class Project(SQLModel, table=True):
     milestones: list[dict[str, Any]] = Field(sa_column=_json_array_column())
     private: bool = Field(default=False)
     archived: bool = Field(default=False)
-    last_active_at: datetime | None = Field(default=None,
+    last_active_at: datetime | None = Field(
+        default=None,
         sa_type=MemoUTCDateTime,
     )
     order: float = Field(sa_column=Column(Double, nullable=False, default=0))
@@ -188,12 +218,16 @@ class Task(SQLModel, table=True):
 
     __tablename__ = "task"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     key: str = Field(unique=True, index=True, max_length=24)
     project_id: uuid.UUID = Field(
-        foreign_key="project.id", ondelete="CASCADE", index=True,
+        foreign_key="project.id",
+        ondelete="CASCADE",
+        index=True,
         sa_type=UuidChar,
     )
     title: str = Field(max_length=255)
@@ -201,25 +235,33 @@ class Task(SQLModel, table=True):
         default="todo", max_length=16
     )  # backlog/todo/progress/review/done
     assignee_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     priority: str = Field(default="none", max_length=16)  # urgent/high/medium/low/none
     due: date | None = Field(default=None)
     start: date | None = Field(default=None)
     labels: list[str] = Field(sa_column=_json_array_column())
-    desc: str = Field(default="", max_length=20000, sa_column=Column(Text, nullable=False, default=""))
+    desc: str = Field(
+        default="", max_length=20000, sa_column=Column(Text, nullable=False, default="")
+    )
     estimate: str | None = Field(default=None, max_length=32)
-    created_at: datetime = Field(default_factory=get_datetime_utc,
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
-    updated_at: datetime = Field(default_factory=get_datetime_utc,
+    updated_at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
     order: float = Field(sa_column=Column(Double, nullable=False, default=0))
     fav: bool = Field(default=False)
     recur: str | None = Field(default=None, max_length=32)
-    completed_at: datetime | None = Field(default=None,
+    completed_at: datetime | None = Field(
+        default=None,
         sa_type=MemoUTCDateTime,
     )
 
@@ -229,17 +271,26 @@ class Comment(SQLModel, table=True):
 
     __tablename__ = "comment"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
-    task_id: uuid.UUID = Field(foreign_key="task.id", ondelete="CASCADE", index=True,
+    task_id: uuid.UUID = Field(
+        foreign_key="task.id",
+        ondelete="CASCADE",
+        index=True,
         sa_type=UuidChar,
     )
     by_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
-    at: datetime = Field(default_factory=get_datetime_utc,
+    at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
     text: str = Field(max_length=10000)
@@ -251,23 +302,34 @@ class Activity(SQLModel, table=True):
 
     __tablename__ = "activity"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     by_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     verb: str = Field(max_length=64)  # moved/completed/commented on/...（原型动词表）
     task_id: uuid.UUID | None = Field(
-        default=None, foreign_key="task.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="task.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     project_id: uuid.UUID = Field(
-        foreign_key="project.id", ondelete="CASCADE", index=True,
+        foreign_key="project.id",
+        ondelete="CASCADE",
+        index=True,
         sa_type=UuidChar,
     )
-    at: datetime = Field(default_factory=get_datetime_utc,
+    at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
     extra: str = Field(default="", max_length=512)
@@ -288,29 +350,43 @@ class Notif(SQLModel, table=True):
         ),
     )
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     type: str = Field(max_length=16)
     by_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     task_id: uuid.UUID | None = Field(
-        default=None, foreign_key="task.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="task.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     project_id: uuid.UUID | None = Field(
-        default=None, foreign_key="project.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="project.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     member_id: uuid.UUID = Field(
-        foreign_key="member.id", ondelete="CASCADE", index=True,
+        foreign_key="member.id",
+        ondelete="CASCADE",
+        index=True,
         sa_type=UuidChar,
     )
     text: str = Field(max_length=255)
     snippet: str = Field(default="", max_length=2000)
-    at: datetime = Field(default_factory=get_datetime_utc,
+    at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
     read: bool = Field(default=False)
@@ -325,25 +401,36 @@ class File(SQLModel, table=True):
 
     __tablename__ = "file"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     project_id: uuid.UUID = Field(
-        foreign_key="project.id", ondelete="CASCADE", index=True,
+        foreign_key="project.id",
+        ondelete="CASCADE",
+        index=True,
         sa_type=UuidChar,
     )
     task_id: uuid.UUID | None = Field(
-        default=None, foreign_key="task.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="task.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     name: str = Field(max_length=200)
     type: str = Field(max_length=32)
     size_bytes: int = Field(default=0)
     by_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
-    at: datetime = Field(default_factory=get_datetime_utc,
+    at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
 
@@ -353,14 +440,19 @@ class Event(SQLModel, table=True):
 
     __tablename__ = "event"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     title: str = Field(max_length=255)
     date: date
     time: str | None = Field(default=None, max_length=8)  # 'HH:MM'
     project_id: uuid.UUID | None = Field(
-        default=None, foreign_key="project.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="project.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
 
@@ -370,11 +462,15 @@ class SavedView(SQLModel, table=True):
 
     __tablename__ = "saved_view"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     project_id: uuid.UUID = Field(
-        foreign_key="project.id", ondelete="CASCADE", index=True,
+        foreign_key="project.id",
+        ondelete="CASCADE",
+        index=True,
         sa_type=UuidChar,
     )
     name: str = Field(max_length=120)
@@ -387,11 +483,16 @@ class Preference(SQLModel, table=True):
 
     __tablename__ = "preference"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     user_id: uuid.UUID = Field(
-        foreign_key="user.id", ondelete="CASCADE", unique=True, index=True,
+        foreign_key="user.id",
+        ondelete="CASCADE",
+        unique=True,
+        index=True,
         sa_type=UuidChar,
     )
     data: dict[str, Any] = Field(sa_column=_json_object_column())
@@ -402,13 +503,18 @@ class User(SQLModel, table=True):
 
     __tablename__ = "user"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     username: str = Field(unique=True, index=True, max_length=255)
     hashed_password: str = Field(max_length=255)
     owner_member_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", unique=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        unique=True,
         sa_type=UuidChar,
     )
 
@@ -422,14 +528,19 @@ class Subtask(SQLModel, table=True):
 
     __tablename__ = "subtask"
 
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True,
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
         sa_type=UuidChar,
     )
     title: str = Field(max_length=255)
     done: bool = Field(default=False)
     note: str = Field(default="", max_length=5000)
     assignee_id: uuid.UUID | None = Field(
-        default=None, foreign_key="member.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="member.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     due: date | None = Field(default=None)
@@ -441,11 +552,15 @@ class ProjectMemberLink(SQLModel, table=True):
     __tablename__ = "project_member_link"
 
     project_id: uuid.UUID = Field(
-        foreign_key="project.id", ondelete="CASCADE", primary_key=True,
+        foreign_key="project.id",
+        ondelete="CASCADE",
+        primary_key=True,
         sa_type=UuidChar,
     )
     member_id: uuid.UUID = Field(
-        foreign_key="member.id", ondelete="CASCADE", primary_key=True,
+        foreign_key="member.id",
+        ondelete="CASCADE",
+        primary_key=True,
         sa_type=UuidChar,
     )
 
@@ -456,11 +571,15 @@ class TaskDepLink(SQLModel, table=True):
     __tablename__ = "task_dep_link"
 
     task_id: uuid.UUID = Field(
-        foreign_key="task.id", ondelete="CASCADE", primary_key=True,
+        foreign_key="task.id",
+        ondelete="CASCADE",
+        primary_key=True,
         sa_type=UuidChar,
     )
     depends_on_task_id: uuid.UUID = Field(
-        foreign_key="task.id", ondelete="CASCADE", primary_key=True,
+        foreign_key="task.id",
+        ondelete="CASCADE",
+        primary_key=True,
         sa_type=UuidChar,
     )
 
@@ -479,11 +598,15 @@ class TaskSubtaskLink(SQLModel, table=True):
     )
 
     parent_task_id: uuid.UUID = Field(
-        foreign_key="task.id", ondelete="CASCADE", primary_key=True,
+        foreign_key="task.id",
+        ondelete="CASCADE",
+        primary_key=True,
         sa_type=UuidChar,
     )
     subtask_id: uuid.UUID = Field(
-        foreign_key="subtask.id", ondelete="CASCADE", primary_key=True,
+        foreign_key="subtask.id",
+        ondelete="CASCADE",
+        primary_key=True,
         sa_type=UuidChar,
     )
     order: float = Field(sa_column=Column(Double, nullable=False, default=0))
@@ -501,27 +624,35 @@ class ProjectCreationIntent(SQLModel, table=True):
         ),
         # MySQL rejects CHECK on project_id with ON DELETE SET NULL FK; app enforces.
     )
-    user_id: uuid.UUID = Field(primary_key=True,
+    user_id: uuid.UUID = Field(
+        primary_key=True,
         sa_type=UuidChar,
     )
-    nonce: uuid.UUID = Field(primary_key=True,
+    nonce: uuid.UUID = Field(
+        primary_key=True,
         sa_type=UuidChar,
     )
     request: dict[str, Any] = Field(sa_column=_json_object_column())
     resolved: dict[str, Any] = Field(sa_column=_json_object_column())
     state: str = Field(default="processing", max_length=16)
-    original_project_id: uuid.UUID | None = Field(default=None,
+    original_project_id: uuid.UUID | None = Field(
+        default=None,
         sa_type=UuidChar,
     )
     project_id: uuid.UUID | None = Field(
-        default=None, foreign_key="project.id", ondelete="SET NULL", index=True,
+        default=None,
+        foreign_key="project.id",
+        ondelete="SET NULL",
+        index=True,
         sa_type=UuidChar,
     )
     failure_detail: str | None = Field(default=None)
     automatic_order_attempted: bool = Field(default=False)
-    created_at: datetime = Field(default_factory=get_datetime_utc,
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
-    updated_at: datetime = Field(default_factory=get_datetime_utc,
+    updated_at: datetime = Field(
+        default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
