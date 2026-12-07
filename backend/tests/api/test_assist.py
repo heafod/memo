@@ -1,4 +1,4 @@
-"""产品内辅助契约测试（R31 / IA-AC2–IA-AC7 可自动化部分）。
+"""产品内辅助契约测试（IA-AC2–IA-AC7 可自动化部分）。
 
 覆盖：未认证 401；配置读写与密钥脱敏；未配置时规范化/诊断中文说明；
 模拟模型端点下规范化建议不写库、诊断不写库；已归档项目写入仍 409。
@@ -104,7 +104,7 @@ def _assist_cleanup() -> Generator[None]:
     _clear_assist_config()
 
 
-def test_assist_requires_auth(client: TestClient) -> None:  # R31 / R12
+def test_assist_requires_auth(client: TestClient) -> None:  # R12
     assert client.get("/api/settings/assist-model").status_code == 401
     assert client.get("/api/settings/assist-model").json()["detail"] == "未认证"
     assert (
@@ -135,7 +135,7 @@ def test_assist_requires_auth(client: TestClient) -> None:  # R31 / R12
 
 def test_assist_config_mask_and_unconfigured(
     authed_client: TestClient, mock_model: str
-) -> None:  # R31 / IA-AC5 / IA-AC6
+) -> None:  # IA-AC5 / IA-AC6
     empty = authed_client.get("/api/settings/assist-model")
     assert empty.status_code == 200
     assert empty.json()["configured"] is False
@@ -171,7 +171,7 @@ def test_assist_config_mask_and_unconfigured(
 
 def test_normalize_suggests_without_write(
     authed_client: TestClient, mock_model: str
-) -> None:  # R31 / IA-AC2
+) -> None:  # IA-AC2
     authed_client.put(
         "/api/settings/assist-model",
         json={
@@ -200,7 +200,7 @@ def test_normalize_suggests_without_write(
 
 def test_diagnose_read_only(
     authed_client: TestClient, mock_model: str
-) -> None:  # R31 / IA-AC3
+) -> None:  # IA-AC3
     authed_client.put(
         "/api/settings/assist-model",
         json={
@@ -229,7 +229,7 @@ def test_diagnose_read_only(
 
 def test_invisible_project_diagnose_404(
     authed_client: TestClient, mock_model: str
-) -> None:  # R31 / R29
+) -> None:  # R29
     authed_client.put(
         "/api/settings/assist-model",
         json={
@@ -249,7 +249,7 @@ def test_invisible_project_diagnose_404(
 
 def test_archived_task_write_still_409(
     authed_client: TestClient,
-) -> None:  # R31 / IA-AC7 / R29
+) -> None:  # IA-AC7 / R29
     snap = authed_client.get("/api/snapshot").json()
     archived = next((p for p in snap["projects"] if p.get("archived")), None)
     if archived is None:
@@ -278,7 +278,7 @@ def test_archived_task_write_still_409(
     assert resp.json()["detail"] == "项目已归档，无法修改"
 
 
-def test_openapi_assist_surface(client: TestClient) -> None:  # R31
+def test_openapi_assist_surface(client: TestClient) -> None:
     from app.main import app
 
     _ = client
