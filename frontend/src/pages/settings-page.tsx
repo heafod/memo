@@ -807,12 +807,7 @@ function AssistSec() {
           <div className="flex max-w-lg flex-col gap-3">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="assist-endpoint">{t('settings.assist.endpoint')}</Label>
-              <Input
-                id="assist-endpoint"
-                value={endpoint}
-                onChange={e => setEndpoint(e.target.value)}
-                placeholder={t('settings.assist.endpointPlaceholder')}
-              />
+              <Input id="assist-endpoint" value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder={t('settings.assist.endpointPlaceholder')} />
               <p className="text-[12px] text-muted-foreground">{t('settings.assist.endpointHint')}</p>
             </div>
             <div className="flex flex-col gap-1.5">
@@ -840,4 +835,3 @@ function AssistSec() {
     </div>
   );
 }
-

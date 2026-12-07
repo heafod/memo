@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 from collections.abc import Generator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -17,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.core.db import engine
+from app.main import app
 from app.models import AssistModelConfig, Project, Task
 
 
@@ -104,33 +106,33 @@ def _assist_cleanup() -> Generator[None]:
     _clear_assist_config()
 
 
-def test_assist_requires_auth(client: TestClient) -> None:  # R12
-    assert client.get("/api/settings/assist-model").status_code == 401
-    assert client.get("/api/settings/assist-model").json()["detail"] == "未认证"
-    assert (
-        client.put(
-            "/api/settings/assist-model",
-            json={
-                "endpoint_url": "http://127.0.0.1:9/v1",
-                "model_id": "m",
-                "api_key": "secret-key-xyz",
-            },
-        ).status_code
-        == 401
-    )
-    assert (
-        client.post(
-            "/api/assist/normalize",
-            json={"entity_type": "task", "title": "t", "desc": "d"},
-        ).status_code
-        == 401
-    )
-    assert (
-        client.post(
-            "/api/assist/diagnose", json={"scope": "workbench"}
-        ).status_code
-        == 401
-    )
+def test_assist_requires_auth() -> None:  # R12
+    """未认证须用独立 Cookie jar，不能用与 authed_client 共享的 session 级 client。"""
+    with TestClient(app) as fresh:
+        assert fresh.get("/api/settings/assist-model").status_code == 401
+        assert fresh.get("/api/settings/assist-model").json()["detail"] == "未认证"
+        assert (
+            fresh.put(
+                "/api/settings/assist-model",
+                json={
+                    "endpoint_url": "http://127.0.0.1:9/v1",
+                    "model_id": "m",
+                    "api_key": "secret-key-xyz",
+                },
+            ).status_code
+            == 401
+        )
+        assert (
+            fresh.post(
+                "/api/assist/normalize",
+                json={"entity_type": "task", "title": "t", "desc": "d"},
+            ).status_code
+            == 401
+        )
+        assert (
+            fresh.post("/api/assist/diagnose", json={"scope": "workbench"}).status_code
+            == 401
+        )
 
 
 def test_assist_config_mask_and_unconfigured(
@@ -250,32 +252,35 @@ def test_invisible_project_diagnose_404(
 def test_archived_task_write_still_409(
     authed_client: TestClient,
 ) -> None:  # IA-AC7 / R29
-    snap = authed_client.get("/api/snapshot").json()
-    archived = next((p for p in snap["projects"] if p.get("archived")), None)
-    if archived is None:
-        proj = next(
-            p
-            for p in snap["projects"]
-            if p.get("status") and not p.get("archived") and "member_ids" in p
+    created: str | None = None
+    try:
+        tag = uuid.uuid4().hex[:8].upper()
+        created_resp = authed_client.post(
+            "/api/projects", json={"key": "Z" + tag[:7], "name": "assist-archive-tmp"}
         )
-        r = authed_client.patch(
-            f"/api/projects/{proj['id']}", json={"archived": True}
+        assert created_resp.status_code == 201, created_resp.text
+        created = created_resp.json()["id"]
+        archived = authed_client.patch(
+            f"/api/projects/{created}", json={"archived": True}
         )
-        assert r.status_code == 200, r.text
-        archived = r.json()
-    resp = authed_client.post(
-        "/api/tasks",
-        json={
-            "project_id": archived["id"],
-            "title": "归档下不应创建",
-            "desc": "",
-            "fav": False,
-            "status": "todo",
-            "priority": "medium",
-        },
-    )
-    assert resp.status_code == 409
-    assert resp.json()["detail"] == "项目已归档，无法修改"
+        assert archived.status_code == 200, archived.text
+        resp = authed_client.post(
+            "/api/tasks",
+            json={
+                "project_id": created,
+                "title": "归档下不应创建",
+                "desc": "",
+                "fav": False,
+                "status": "todo",
+                "priority": "medium",
+            },
+        )
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "项目已归档，无法修改"
+    finally:
+        if created is not None:
+            authed_client.patch(f"/api/projects/{created}", json={"archived": False})
+            authed_client.delete(f"/api/projects/{created}")
 
 
 def test_openapi_assist_surface(client: TestClient) -> None:

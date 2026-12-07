@@ -3,20 +3,9 @@ import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ApiError } from '@/lib/api/client';
-import {
-  postDiagnose,
-  postNormalize,
-  type NormalizeSuggestion,
-} from '@/lib/assist';
+import { postDiagnose, postNormalize, type NormalizeSuggestion } from '@/lib/assist';
 import { errorMessage } from '@/lib/query/mutations';
 
 /** 表单内「规范化」：请求建议并预填，确认写入仍由原表单提交完成（IA-AC2）。 */
@@ -130,7 +119,11 @@ export function DiagnoseButton({
 }
 
 export function AssistToolbar({ children }: { children: ReactNode }) {
-  return <div className="flex flex-wrap items-center gap-2" data-assist-toolbar="">{children}</div>;
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-assist-toolbar="">
+      {children}
+    </div>
+  );
 }
 
 /** 任务抽屉：先展示建议，确认后再经既有 PATCH 写入（IA-AC2）。 */

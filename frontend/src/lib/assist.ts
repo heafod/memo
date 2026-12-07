@@ -38,11 +38,7 @@ export function getAssistModel() {
   return request<AssistModelConfig>('/api/settings/assist-model');
 }
 
-export function putAssistModel(body: {
-  endpoint_url: string;
-  model_id: string;
-  api_key?: string;
-}) {
+export function putAssistModel(body: { endpoint_url: string; model_id: string; api_key?: string }) {
   return request<AssistModelConfig>('/api/settings/assist-model', {
     method: 'PUT',
     body: JSON.stringify(body),
@@ -64,11 +60,7 @@ export function postNormalize(body: {
   });
 }
 
-export function postDiagnose(body: {
-  scope: 'project' | 'task' | 'workbench';
-  project_id?: string;
-  task_id?: string;
-}) {
+export function postDiagnose(body: { scope: 'project' | 'task' | 'workbench'; project_id?: string; task_id?: string }) {
   return request<DiagnoseResult>('/api/assist/diagnose', {
     method: 'POST',
     body: JSON.stringify(body),
