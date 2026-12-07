@@ -66,3 +66,22 @@ bash scripts/migrate-tenant1.sh
 - 覆盖：AC-1~6、AC-8~14、AC-16、AC-17；
 - 延后：AC-7、AC-15；
 - 未实现：子域名/路径前缀租户、跨租户聚合看板、平台管理后台。
+
+### 验收断言位置
+
+- AC-8 迁移演练：`backend/scripts/ac8_visible_projects.py`（`seed-legacy` /
+  `dump` / `verify` / `seed-second` / `spot`）。隔离 compose 内先导出迁移前
+  每个存量用户的可见项目 ID，迁移后用同一账号登录逐项比对，并抽查第二租户
+  项目返回 404 且与「不存在」逐字一致。
+- AC-10 全链路一致：`tests/api/test_multitenant.py::test_channels_consistent_and_no_cross_tenant_leak`（`/api/projects`、
+  `/api/snapshot`、`/api/notifs` 集合一致且无跨租户泄露）＋ 前端搜索单测
+  `frontend/tests/search.test.ts`。
+- AC-12 角色矩阵：`tests/api/test_multitenant.py::test_role_operation_matrix`
+  （Owner/Admin/Member/Guest × 成员添加/移除/改角色、建项目、改设置，T1/T2
+  各一遍；拒绝时目标数据不变）。
+- AC-16 账号复用：`::test_members_api_reuses_platform_account`（经 members
+  HTTP 接口把已属 T1 的邮箱加入 T2，复用同一 `platform_user`、只新增 T2
+  membership、不新建账号）。
+
+页面层（渲染、交互、浏览器内搜索页）仍缺浏览器 E2E；当前以 API/快照/通知
+断言、前端搜索单测与 lint/tsc/build 作为替代证据。

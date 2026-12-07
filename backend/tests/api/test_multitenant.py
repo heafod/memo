@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 
 import pytest
@@ -23,7 +23,7 @@ from app.core.config import settings
 from app.core.db import engine
 from app.core.security import SESSION_COOKIE_NAME, get_password_hash
 from app.main import app
-from app.models import Member, User
+from app.models import Member, Notif, Project, User
 from app.tenancy import registry
 from tests.multitenant import (
     create_account,
@@ -441,3 +441,306 @@ def test_platform_admin_without_membership_is_denied() -> None:
             if row is not None:
                 control.delete(row)
                 control.commit()
+
+
+ROLES = ("Owner", "Admin", "Member", "Guest")
+
+ROLE_MATRIX: dict[str, dict[str, int]] = {
+    "member_add": {"Owner": 201, "Admin": 201, "Member": 403, "Guest": 403},
+    "member_remove": {"Owner": 204, "Admin": 204, "Member": 403, "Guest": 403},
+    "member_role": {"Owner": 200, "Admin": 200, "Member": 403, "Guest": 403},
+    "project_create": {"Owner": 201, "Admin": 201, "Member": 201, "Guest": 403},
+    "settings_write": {"Owner": 200, "Admin": 200, "Member": 403, "Guest": 403},
+}
+
+
+@pytest.fixture(scope="session")
+def default_env(_prepare_test_db: None) -> TenantEnv:
+    return TenantEnv(
+        tenant=default_tenant(),
+        engine=engine,
+        db_name=make_url(str(settings.DATABASE_URL)).database or "app_test",
+    )
+
+
+@pytest.fixture
+def make_account_in() -> Generator[Callable[[TenantEnv, str], Account]]:
+    created: list[tuple[uuid.UUID, uuid.UUID, Engine]] = []
+
+    def _make(env: TenantEnv, role: str = "Member") -> Account:
+        member = Member(
+            name=f"MX {role}",
+            email=f"mx-{uuid.uuid4().hex}@example.com",
+            role=role,
+        )
+        with Session(env.engine) as session:
+            session.add(member)
+            session.commit()
+            session.refresh(member)
+            member_id = member.id
+        username = f"mx-{uuid.uuid4().hex}@example.com"
+        user_id = create_account(
+            username=username,
+            password=PASSWORD,
+            member_id=member_id,
+            role=role,
+            tenant=env.tenant,
+            business_engine=env.engine,
+        )
+        created.append((user_id, member_id, env.engine))
+        return Account(user_id=user_id, username=username, tenant=env)
+
+    yield _make
+    for user_id, member_id, business in created:
+        delete_account(user_id, business)
+        with Session(business) as session:
+            member = session.get(Member, member_id)
+            if member is not None:
+                session.delete(member)
+                session.commit()
+
+
+def _create_matrix_member(env: TenantEnv) -> uuid.UUID:
+    with Session(env.engine) as session:
+        member = Member(
+            name="Matrix target",
+            email=f"target-{uuid.uuid4().hex}@example.com",
+            role="Member",
+        )
+        session.add(member)
+        session.commit()
+        session.refresh(member)
+        return member.id
+
+
+def _drop_matrix_member(env: TenantEnv, member_id: uuid.UUID) -> None:
+    with Session(env.engine) as session:
+        member = session.get(Member, member_id)
+        if member is not None:
+            session.delete(member)
+            session.commit()
+
+
+@pytest.mark.parametrize("which", ["default", "second"])
+@pytest.mark.parametrize("operation", list(ROLE_MATRIX))
+@pytest.mark.parametrize("role", ROLES)
+def test_role_operation_matrix(
+    which: str,
+    operation: str,
+    role: str,
+    request: pytest.FixtureRequest,
+    make_account_in: Callable[[TenantEnv, str], Account],
+) -> None:
+    env: TenantEnv = request.getfixturevalue(
+        "default_env" if which == "default" else "tenant_two"
+    )
+    expected = ROLE_MATRIX[operation][role]
+    actor = make_account_in(env, role)
+    target_id: uuid.UUID | None = None
+    with TestClient(app) as client:
+        _login(client, actor.username)
+        try:
+            if operation == "member_add":
+                email = f"add-{uuid.uuid4().hex}@example.com"
+                resp = client.post(
+                    "/api/members",
+                    json={"name": "Matrix added", "email": email, "role": "Member"},
+                )
+                assert resp.status_code == expected, resp.text
+                with Session(env.engine) as session:
+                    added = session.exec(
+                        select(Member).where(Member.email == email)
+                    ).first()
+                    if expected == 201:
+                        assert added is not None
+                        session.delete(added)
+                        session.commit()
+                    else:
+                        assert added is None
+            elif operation in {"member_remove", "member_role"}:
+                target_id = _create_matrix_member(env)
+                if operation == "member_remove":
+                    resp = client.delete(f"/api/members/{target_id}")
+                else:
+                    resp = client.patch(
+                        f"/api/members/{target_id}", json={"role": "Admin"}
+                    )
+                assert resp.status_code == expected, resp.text
+                with Session(env.engine) as session:
+                    target = session.get(Member, target_id)
+                    if expected in {200, 204}:
+                        if operation == "member_remove":
+                            assert target is None
+                        else:
+                            assert target is not None and target.role == "Admin"
+                    else:
+                        assert target is not None and target.role == "Member"
+            elif operation == "project_create":
+                key = f"MX{uuid.uuid4().hex[:6].upper()}"
+                resp = client.post(
+                    "/api/projects", json={"key": key, "name": "matrix project"}
+                )
+                assert resp.status_code == expected, resp.text
+                with Session(env.engine) as session:
+                    created = session.exec(
+                        select(Project).where(Project.key == key)
+                    ).all()
+                    assert len(created) == (1 if expected == 201 else 0)
+                    for project in created:
+                        session.delete(project)
+                    session.commit()
+            else:
+                before = client.get("/api/preferences")
+                assert before.status_code == 200
+                resp = client.put(
+                    "/api/preferences",
+                    json={"data": {"workspace": {"name": "matrix"}}},
+                )
+                assert resp.status_code == expected, resp.text
+                after = client.get("/api/preferences")
+                assert after.status_code == 200
+                if expected == 200:
+                    assert after.json()["data"]["workspace"]["name"] == "matrix"
+                else:
+                    assert after.json() == before.json()
+        finally:
+            if target_id is not None:
+                _drop_matrix_member(env, target_id)
+
+
+def test_members_api_reuses_platform_account(
+    tenant_two: TenantEnv, make_account
+) -> None:  # AC-16
+    actor = make_account("Admin")
+    with Session(control_engine) as control:
+        admin = control.exec(
+            select(PlatformUser).where(
+                PlatformUser.username == settings.FIRST_SUPERUSER
+            )
+        ).one()
+        admin_id = admin.id
+        before_users = len(control.exec(select(PlatformUser)).all())
+    created_member: uuid.UUID | None = None
+    try:
+        with TestClient(app) as client:
+            _login(client, actor.username)
+            resp = client.post(
+                "/api/members",
+                json={
+                    "name": "Reused admin",
+                    "email": settings.FIRST_SUPERUSER,
+                    "role": "Member",
+                },
+            )
+            assert resp.status_code == 201, resp.text
+            created_member = uuid.UUID(resp.json()["id"])
+        with Session(control_engine) as control:
+            assert len(control.exec(select(PlatformUser)).all()) == before_users
+            memberships = control.exec(
+                select(TenantMembership)
+                .where(TenantMembership.tenant_id == tenant_two.tenant.id)
+                .where(TenantMembership.user_id == admin_id)
+            ).all()
+            assert len(memberships) == 1
+            assert memberships[0].member_id == created_member
+            stored = control.get(PlatformUser, admin_id)
+            assert stored is not None
+            assert stored.username == settings.FIRST_SUPERUSER
+        with Session(tenant_two.engine) as business:
+            mirror = business.get(User, admin_id)
+            assert mirror is not None
+            assert mirror.owner_member_id == created_member
+            assert mirror.hashed_password == "!"
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/auth/login",
+                json={
+                    "username": settings.FIRST_SUPERUSER,
+                    "password": _t1_admin()[1],
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["requires_tenant_selection"] is True
+            assert {row["slug"] for row in resp.json()["tenants"]} == {
+                "default",
+                "second",
+            }
+    finally:
+        if created_member is not None:
+            with Session(control_engine) as control:
+                row = control.get(TenantMembership, (admin_id, tenant_two.tenant.id))
+                if row is not None:
+                    control.delete(row)
+                    control.commit()
+            with Session(tenant_two.engine) as business:
+                mirror = business.get(User, admin_id)
+                if mirror is not None:
+                    business.delete(mirror)
+                    business.commit()
+                member = business.get(Member, created_member)
+                if member is not None:
+                    business.delete(member)
+                    business.commit()
+
+
+def test_channels_consistent_and_no_cross_tenant_leak(
+    tenant_two: TenantEnv, make_account, authed_client: TestClient
+) -> None:  # AC-10
+    owner = make_account("Owner")
+    project_id: uuid.UUID | None = None
+    with TestClient(app) as second:
+        _login(second, owner.username)
+        created = second.post(
+            "/api/projects",
+            json={
+                "key": f"CH{uuid.uuid4().hex[:6].upper()}",
+                "name": "T2 channel project",
+            },
+        )
+        assert created.status_code == 201, created.text
+        project_id = uuid.UUID(created.json()["id"])
+        with Session(tenant_two.engine) as business:
+            mirror = business.get(User, owner.user_id)
+            assert mirror is not None and mirror.owner_member_id is not None
+            business.add(
+                Notif(
+                    type="system",
+                    project_id=project_id,
+                    member_id=mirror.owner_member_id,
+                    text="T2 secret notif",
+                )
+            )
+            business.commit()
+        try:
+            projects = second.get("/api/projects").json()
+            snapshot = second.get("/api/snapshot").json()
+            notifs = second.get("/api/notifs").json()
+            visible = {row["id"] for row in projects if "status" in row}
+            snapshot_visible = {
+                row["id"] for row in snapshot["projects"] if "status" in row
+            }
+            assert visible == snapshot_visible
+            assert str(project_id) in visible
+            notif_projects = {
+                row["project_id"] for row in notifs if row.get("project_id")
+            }
+            assert notif_projects == {str(project_id)}
+        finally:
+            with Session(tenant_two.engine) as business:
+                for notif in business.exec(
+                    select(Notif).where(Notif.project_id == project_id)
+                ).all():
+                    business.delete(notif)
+                project = business.get(Project, project_id)
+                if project is not None:
+                    business.delete(project)
+                business.commit()
+    projects = authed_client.get("/api/projects").json()
+    snapshot = authed_client.get("/api/snapshot").json()
+    notifs = authed_client.get("/api/notifs").json()
+    assert all(row["id"] != str(project_id) for row in projects)
+    assert all(row["id"] != str(project_id) for row in snapshot["projects"])
+    assert all(row.get("text") != "T2 secret notif" for row in notifs)
+    visible = {row["id"] for row in projects if "status" in row}
+    snapshot_visible = {row["id"] for row in snapshot["projects"] if "status" in row}
+    assert visible == snapshot_visible
