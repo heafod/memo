@@ -52,3 +52,46 @@ def test_snapshot_carries_preferences(authed_client: TestClient) -> None:  # R11
     body = authed_client.get("/api/snapshot").json()
     prefs = authed_client.get("/api/preferences").json()["data"]
     assert body["preferences"] == prefs
+
+
+def test_preferences_timezone_iana_roundtrip(authed_client: TestClient) -> None:  # R7
+    """SE-AC1/SE-AC2: IANA timezone and dateFmt persist via PUT /api/preferences."""
+    original = authed_client.get("/api/preferences").json()["data"]
+    payload = {
+        **original,
+        "tz": "Asia/Shanghai",
+        "dateFmt": "yyyy-MM-dd",
+        "timeFmt": "24",
+        "weekStart": 1,
+    }
+    resp = authed_client.put("/api/preferences", json={"data": payload})
+    assert resp.status_code == 200
+    data = authed_client.get("/api/preferences").json()["data"]
+    assert data["tz"] == "Asia/Shanghai"
+    assert data["dateFmt"] == "yyyy-MM-dd"
+    assert data["timeFmt"] == "24"
+    # restore
+    authed_client.put("/api/preferences", json={"data": original})
+
+
+def test_preferences_legacy_label_can_be_overwritten_with_iana(
+    authed_client: TestClient,
+) -> None:  # R7
+    """Client may replace prototype GMT label with mapped IANA through the same PUT path."""
+    original = authed_client.get("/api/preferences").json()["data"]
+    stamped = {**original, "tz": "(GMT+08:00) Singapore"}
+    assert (
+        authed_client.put("/api/preferences", json={"data": stamped}).status_code == 200
+    )
+    assert (
+        authed_client.get("/api/preferences").json()["data"]["tz"]
+        == "(GMT+08:00) Singapore"
+    )
+    fixed = {**stamped, "tz": "Asia/Singapore"}
+    assert (
+        authed_client.put("/api/preferences", json={"data": fixed}).status_code == 200
+    )
+    assert (
+        authed_client.get("/api/preferences").json()["data"]["tz"] == "Asia/Singapore"
+    )
+    authed_client.put("/api/preferences", json={"data": original})
