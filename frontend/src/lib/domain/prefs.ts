@@ -47,7 +47,7 @@ export const DEFAULT_PREFS: Required<
   weekStart: 1,
   dateFmt: 'MMM d',
   timeFmt: '12',
-  tz: '(GMT+08:00) Singapore',
+  tz: 'Asia/Shanghai',
   home: 'home',
   openTasks: 'drawer',
   confirmDelete: true,

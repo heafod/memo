@@ -18,7 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { fmtDate } from '@/lib/domain/format';
+import { fmtClockTime, fmtDate } from '@/lib/domain/format';
 import { projectColor } from '@/lib/domain/constants';
 import { type Event, useEvents, useProjects } from '@/lib/query/entities';
 import { useCreateEvent, useDeleteEvent, useUpdateEvent } from '@/lib/query/mutations';
@@ -229,7 +229,7 @@ export function EventChip({ event, variant = 'month' }: { event: Event; variant?
         <button
           type="button"
           data-event-chip={event.id}
-          title={`${event.title}${event.time ? ` · ${event.time}` : ''}`}
+          title={`${event.title}${event.time ? ` · ${fmtClockTime(event.time)}` : ''}`}
           className={
             variant === 'week'
               ? 'flex flex-col gap-0.5 rounded-md border border-border bg-card px-2 py-1.5 text-left text-[12.5px] shadow-xs hover:bg-accent/50'
@@ -247,14 +247,14 @@ export function EventChip({ event, variant = 'month' }: { event: Event; variant?
         >
           {variant === 'month' ? (
             <>
-              {event.time && <span className="tabular-nums text-muted-foreground">{event.time}</span>}
+              {event.time && <span className="tabular-nums text-muted-foreground">{fmtClockTime(event.time)}</span>}
               <span className="min-w-0 flex-1 truncate font-medium">{event.title}</span>
             </>
           ) : (
             <>
               <span className="truncate font-medium">{event.title}</span>
               <span className="text-[11px] text-muted-foreground">
-                {event.time || '—'}
+                {event.time ? fmtClockTime(event.time) : '—'}
                 {project ? ` · ${project.name}` : ''}
               </span>
             </>
@@ -270,7 +270,7 @@ export function EventChip({ event, variant = 'month' }: { event: Event; variant?
           <div className="flex flex-col gap-1 text-[12.5px] text-muted-foreground">
             <span>
               {fmtDate(t, event.date)}
-              {event.time ? ` · ${event.time}` : ''}
+              {event.time ? ` · ${fmtClockTime(event.time)}` : ''}
             </span>
             <span>{project ? project.name : t('calendar.eventNoProject')}</span>
           </div>

@@ -6,6 +6,22 @@
 
 ## 变更的文件
 
+- `frontend/src/lib/domain/timezone.ts`
+- `frontend/src/lib/domain/format.ts`
+- `frontend/src/lib/domain/prefs.ts`
+- `frontend/src/pages/settings-page.tsx`
+- `frontend/src/components/app/prefs-applier.tsx`
+- `frontend/src/components/app/event-dialogs.tsx`
+- `frontend/src/i18n/locales/zh/settings.ts`
+- `frontend/src/i18n/locales/en/settings.ts`
+- `intent/settings-ux-se-ac4-audit-r1-1809.md`
+- `intent/001-spec.md`
+- `intent/001-plan.md`
+- `intent/001-memo-workbench.md`
+- `frontend/scripts/check-tz-prefs.mjs`
+- `backend/tests/api/test_preferences.py`
+
+
 机器可解析清单（相对路径，支持 glob；PR 变更文件须为子集，白名单与同 PR 修订规则见 `intent/README.md`）：
 
 ```text
@@ -13,6 +29,7 @@ intent/design/001/**
 intent/001-spec.md
 intent/001-plan.md
 intent/001-memo-workbench.md
+intent/settings-ux-se-ac4-audit-r1-1809.md
 backend/**
 frontend/**
 compose.yml
@@ -74,6 +91,9 @@ docs/mcp.md
 
 20. **官方 MCP 首刀**（R30）：在 backend 增加 stdio MCP 附加进程，工具只调本实例 HTTP API；更新规格 R30、README/docs 启动连接说明与契约测试；不修 login500，不直写库。不触保护路径（若后续 PR 文身需列保护路径变更则另卡）。
 21. **产品内辅助首刀**（R31）：实例级模型端点配置 + 表单规范化建议 + 工作台/项目/任务诊断；嵌在既有表单与工作台；密钥脱敏；未配置不阻断主路径；规格 R31 与契约/隔离冒烟；不修 login500，不做第二控制台。不触保护路径（若后续 PR 文身需列保护路径变更则另卡）。
+
+
+22. **设置体验首刀（r1-1809 / R7）**：时区 IANA 下拉；设置页偏好先确认再保存并提示成败；日期时间展示跟随偏好；审查清单见 `intent/settings-ux-se-ac4-audit-r1-1809.md`。不接 weekStart 到日历；不并入多租户/Compose 库名。
 
 ## 风险（含审问三问）
 

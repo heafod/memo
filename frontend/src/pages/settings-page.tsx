@@ -32,25 +32,29 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Toggle } from '@/components/ui/toggle';
+import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ROLES, type Role } from '@/lib/domain/constants';
 import {
   ACCENTS,
   type AccentPref,
   type DensityPref,
   type MotionPref,
+  applyPrefsToDom,
   mergePrefs,
   type PrefsData,
   type ThemePref,
   type WorkspacePref,
 } from '@/lib/domain/prefs';
+import { listTimeZones, timezoneControlValue } from '@/lib/domain/timezone';
 import { useMeId, useMembers, usePreferences } from '@/lib/query/entities';
 import { useChangePassword, useUpdateMember, useUpdatePreferences } from '@/lib/query/mutations';
 import { useVisibleProjects } from '@/lib/query/visibility';
 import { cn } from '@/lib/utils';
 
 /**
- * Settings (R7 / R8). Nav: General / Personal / Security / Workspace per checklist.
- * No Danger / Billing / notification sections; unknown sec -> in-place 404.
+ * Settings (R7 / R8 / r1-1809). Nav: General / Personal / Security / Workspace per checklist.
+ * Preference writes require confirm/save (direction B). No Danger / Billing / notification sections; unknown sec -> in-place 404.
  */
 
 type Sec =
@@ -186,19 +190,17 @@ function Srow({ title, desc, children }: { title: string; desc?: string; childre
         <div className="text-[13.5px] font-medium">{title}</div>
         {desc ? <div className="mt-0.5 text-[12.5px] text-muted-foreground">{desc}</div> : null}
       </div>
-      <div className="flex flex-wrap items-center gap-2">{children}</div>
+      <div className="shrink-0">{children}</div>
     </div>
   );
 }
 
-function usePrefsPatch() {
+/** 已存偏好快照（方向 B：各分区用 key 重挂载重置草稿，避免 effect 内 setState）。 */
+function useSavedPrefs(): { saved: PrefsData; update: ReturnType<typeof useUpdatePreferences> } {
   const prefs = usePreferences() as PrefsData;
   const update = useUpdatePreferences();
-  const merged = useMemo(() => mergePrefs(prefs), [prefs]);
-  const patch = (partial: PrefsData) => {
-    update.mutate({ ...merged, ...partial });
-  };
-  return { prefs: merged, patch, update };
+  const saved = useMemo(() => mergePrefs(prefs), [prefs]);
+  return { saved, update };
 }
 
 function SettingsBody({ sec }: { sec: Sec }) {
@@ -232,14 +234,44 @@ function SettingsBody({ sec }: { sec: Sec }) {
   }
 }
 
-function AppearanceSec() {
+function PrefSaveBar({ dirty, pending, onSave, disabled }: { dirty: boolean; pending: boolean; onSave: () => void; disabled?: boolean }) {
   const { t } = useTranslation();
-  const { prefs, patch } = usePrefsPatch();
-  const theme = (prefs.theme ?? 'system') as ThemePref;
-  const accent = (prefs.accent ?? 'indigo') as AccentPref;
-  const density = (prefs.density ?? 'comfortable') as DensityPref;
-  const side = (prefs.side ?? 'comfortable') as DensityPref;
-  const motion = (prefs.motion ?? 'system') as MotionPref;
+  return (
+    <div className="mt-6 flex items-center gap-3">
+      <Button type="button" data-pref-save="" disabled={!dirty || pending || !!disabled} onClick={onSave}>
+        {t('settings.save')}
+      </Button>
+      {dirty ? <span className="text-[12.5px] text-muted-foreground">{t('settings.unsaved')}</span> : null}
+    </div>
+  );
+}
+
+function AppearanceSec() {
+  const { saved, update } = useSavedPrefs();
+  const key = [saved.theme, saved.accent, saved.density, saved.side, saved.motion].join('|');
+  return <AppearanceForm key={key} saved={saved} update={update} />;
+}
+
+function AppearanceForm({ saved, update }: { saved: PrefsData; update: ReturnType<typeof useUpdatePreferences> }) {
+  const { t } = useTranslation();
+  const [theme, setTheme] = useState((saved.theme ?? 'system') as ThemePref);
+  const [accent, setAccent] = useState((saved.accent ?? 'indigo') as AccentPref);
+  const [density, setDensity] = useState((saved.density ?? 'comfortable') as DensityPref);
+  const [side, setSide] = useState((saved.side ?? 'comfortable') as DensityPref);
+  const [motion, setMotion] = useState((saved.motion ?? 'system') as MotionPref);
+  const draft = useMemo(() => ({ ...saved, theme, accent, density, side, motion }), [saved, theme, accent, density, side, motion]);
+
+  useEffect(() => {
+    applyPrefsToDom(mergePrefs(draft));
+    return () => applyPrefsToDom(mergePrefs(saved));
+  }, [draft, saved]);
+
+  const dirty =
+    theme !== (saved.theme ?? 'system') ||
+    accent !== (saved.accent ?? 'indigo') ||
+    density !== (saved.density ?? 'comfortable') ||
+    side !== (saved.side ?? 'comfortable') ||
+    motion !== (saved.motion ?? 'system');
 
   return (
     <div>
@@ -258,7 +290,7 @@ function AppearanceSec() {
               'flex flex-col items-start gap-2 rounded-lg border p-3 text-left text-[13px]',
               theme === k ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]' : 'border-border hover:bg-accent/40',
             )}
-            onClick={() => patch({ theme: k })}
+            onClick={() => setTheme(k)}
           >
             <Icon size={16} />
             <span className="font-medium">{t(label)}</span>
@@ -279,7 +311,7 @@ function AppearanceSec() {
               aria-label={a.id}
               className={cn('size-7 rounded-full border-2', accent === a.id ? 'border-foreground' : 'border-transparent')}
               style={{ background: a.color }}
-              onClick={() => patch({ accent: a.id })}
+              onClick={() => setAccent(a.id)}
             />
           ))}
         </div>
@@ -291,7 +323,7 @@ function AppearanceSec() {
             ['comfortable', t('settings.appearance.comfortable')],
             ['compact', t('settings.appearance.compact')],
           ]}
-          onChange={v => patch({ density: v as DensityPref })}
+          onChange={v => setDensity(v as DensityPref)}
           dataAttr="density"
         />
       </Srow>
@@ -302,7 +334,7 @@ function AppearanceSec() {
             ['comfortable', t('settings.appearance.comfortable')],
             ['compact', t('settings.appearance.compact')],
           ]}
-          onChange={v => patch({ side: v as DensityPref })}
+          onChange={v => setSide(v as DensityPref)}
           dataAttr="side"
         />
       </Srow>
@@ -313,10 +345,15 @@ function AppearanceSec() {
             ['system', t('settings.appearance.motionSystem')],
             ['reduce', t('settings.appearance.motionReduce')],
           ]}
-          onChange={v => patch({ motion: v as MotionPref })}
+          onChange={v => setMotion(v as MotionPref)}
           dataAttr="motion"
         />
       </Srow>
+      <PrefSaveBar
+        dirty={dirty}
+        pending={update.isPending}
+        onSave={() => update.mutate({ ...saved, theme, accent, density, side, motion }, { onSuccess: () => toast.success(t('settings.saved')) })}
+      />
     </div>
   );
 }
@@ -340,21 +377,20 @@ function Seg({ value, options, onChange, dataAttr }: { value: string; options: [
 }
 
 function LanguageSec() {
+  const { saved, update } = useSavedPrefs();
+  const savedLng = (saved.lang === 'en' || String(saved.lang ?? '').startsWith('English') ? 'en' : 'zh') as 'zh' | 'en';
+  return <LanguageForm key={savedLng} saved={saved} savedLng={savedLng} update={update} />;
+}
+
+function LanguageForm({ saved, savedLng, update }: { saved: PrefsData; savedLng: 'zh' | 'en'; update: ReturnType<typeof useUpdatePreferences> }) {
   const { t, i18n } = useTranslation();
-  const { prefs, patch } = usePrefsPatch();
-  const lng = i18n.language === 'en' ? 'en' : 'zh';
+  const [lng, setLng] = useState<'zh' | 'en'>(savedLng);
+  const dirty = lng !== savedLng;
   return (
     <div>
       <Heading title={t('settings.language.heading')} desc={t('settings.language.desc')} />
       <Srow title={t('settings.language.label')}>
-        <Select
-          value={lng}
-          onValueChange={v => {
-            const next = v === 'en' ? 'en' : 'zh';
-            patch({ lang: next });
-            void i18n.changeLanguage(next);
-          }}
-        >
+        <Select value={lng} onValueChange={v => setLng(v === 'en' ? 'en' : 'zh')}>
           <SelectTrigger className="w-48" data-lang-select="">
             <SelectValue />
           </SelectTrigger>
@@ -364,23 +400,141 @@ function LanguageSec() {
           </SelectContent>
         </Select>
       </Srow>
-      {/* prefs.lang kept for PrefsApplier; local lng drives select */}
-      <span className="sr-only" data-pref-lang={prefs.lang ?? ''} />
+      <span className="sr-only" data-pref-lang={saved.lang ?? ''} />
+      <PrefSaveBar
+        dirty={dirty}
+        pending={update.isPending}
+        onSave={() =>
+          update.mutate(
+            { ...saved, lang: lng },
+            {
+              onSuccess: () => {
+                void i18n.changeLanguage(lng);
+                toast.success(t('settings.saved'));
+              },
+            },
+          )
+        }
+      />
     </div>
   );
 }
 
-function DatetimeSec() {
+function TimezonePicker({ value, unrecognized, onChange }: { value: string; unrecognized: boolean; onChange: (id: string) => void }) {
   const { t } = useTranslation();
-  const { prefs, patch } = usePrefsPatch();
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const zones = useMemo(() => listTimeZones(), []);
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (!needle) return zones;
+    return zones.filter(z => z.toLowerCase().includes(needle));
+  }, [zones, q]);
+  const label = value || (unrecognized ? t('settings.datetime.tzReselect') : t('settings.datetime.tzPlaceholder'));
+  return (
+    <Popover
+      open={open}
+      onOpenChange={o => {
+        setOpen(o);
+        if (!o) setQ('');
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          className="w-72 justify-between font-normal"
+          data-pref="tz"
+          data-tz-unrecognized={unrecognized ? '1' : '0'}
+          aria-label={t('settings.datetime.tz')}
+        >
+          <span className="truncate">{label}</span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-72 p-1" align="end" data-tz-pop="">
+        <Command shouldFilter={false}>
+          <CommandInput
+            placeholder={t('settings.datetime.tzSearch')}
+            aria-label={t('settings.datetime.tzSearch')}
+            value={q}
+            onValueChange={setQ}
+            data-tz-search=""
+          />
+          <CommandList>
+            <CommandEmpty>{t('settings.datetime.tzEmpty')}</CommandEmpty>
+            {filtered.map(z => (
+              <CommandItem
+                key={z}
+                value={z}
+                data-tz-option={z}
+                onSelect={() => {
+                  onChange(z);
+                  setOpen(false);
+                  setQ('');
+                }}
+              >
+                <span className="truncate">{z}</span>
+                {z === value ? <Check className="ml-auto size-4" /> : null}
+              </CommandItem>
+            ))}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function DatetimeSec() {
+  const { saved, update } = useSavedPrefs();
+  const initial = timezoneControlValue(saved.tz);
+  const key = [String(saved.tz ?? ''), saved.dateFmt, saved.weekStart, saved.timeFmt].join('|');
+  return <DatetimeForm key={key} saved={saved} update={update} initial={initial} />;
+}
+
+function DatetimeForm({
+  saved,
+  update,
+  initial,
+}: {
+  saved: PrefsData;
+  update: ReturnType<typeof useUpdatePreferences>;
+  initial: { value: string; unrecognized: boolean };
+}) {
+  const { t } = useTranslation();
+  const [tz, setTz] = useState(initial.value);
+  const [unrecognized, setUnrecognized] = useState(initial.unrecognized);
+  const [dateFmt, setDateFmt] = useState(saved.dateFmt ?? 'MMM d');
+  const [weekStart, setWeekStart] = useState(Number(saved.weekStart ?? 1));
+  const [timeFmt, setTimeFmt] = useState<'12' | '24'>(saved.timeFmt === '24' ? '24' : '12');
+
+  const rawTz = String(saved.tz ?? '').trim();
+  const savedTz = initial.value;
+  const needsTzMigrate = !initial.unrecognized && !!savedTz && rawTz !== savedTz;
+  const dirty =
+    tz !== savedTz ||
+    unrecognized ||
+    needsTzMigrate ||
+    dateFmt !== (saved.dateFmt ?? 'MMM d') ||
+    weekStart !== Number(saved.weekStart ?? 1) ||
+    timeFmt !== (saved.timeFmt === '24' ? '24' : '12');
+
+  const canSave = !!tz && !unrecognized;
+
   return (
     <div>
       <Heading title={t('settings.datetime.heading')} desc={t('settings.datetime.desc')} />
-      <Srow title={t('settings.datetime.tz')}>
-        <Input className="w-64" value={prefs.tz ?? ''} data-pref="tz" onChange={e => patch({ tz: e.target.value })} />
+      <Srow title={t('settings.datetime.tz')} desc={unrecognized ? t('settings.datetime.tzUnrecognized') : undefined}>
+        <TimezonePicker
+          value={tz}
+          unrecognized={unrecognized}
+          onChange={id => {
+            setTz(id);
+            setUnrecognized(false);
+          }}
+        />
       </Srow>
       <Srow title={t('settings.datetime.dateFmt')}>
-        <Select value={prefs.dateFmt ?? 'MMM d'} onValueChange={v => patch({ dateFmt: v })}>
+        <Select value={dateFmt} onValueChange={setDateFmt}>
           <SelectTrigger className="w-40" data-pref="dateFmt">
             <SelectValue />
           </SelectTrigger>
@@ -394,7 +548,7 @@ function DatetimeSec() {
         </Select>
       </Srow>
       <Srow title={t('settings.datetime.weekStart')}>
-        <Select value={String(prefs.weekStart ?? 1)} onValueChange={v => patch({ weekStart: Number(v) })}>
+        <Select value={String(weekStart)} onValueChange={v => setWeekStart(Number(v))}>
           <SelectTrigger className="w-40" data-pref="weekStart">
             <SelectValue />
           </SelectTrigger>
@@ -407,15 +561,35 @@ function DatetimeSec() {
       </Srow>
       <Srow title={t('settings.datetime.timeFmt')}>
         <Seg
-          value={prefs.timeFmt ?? '12'}
+          value={timeFmt}
           options={[
             ['12', t('settings.datetime.h12')],
             ['24', t('settings.datetime.h24')],
           ]}
-          onChange={v => patch({ timeFmt: v as '12' | '24' })}
+          onChange={v => setTimeFmt(v as '12' | '24')}
           dataAttr="timeFmt"
         />
       </Srow>
+      <PrefSaveBar
+        dirty={dirty}
+        pending={update.isPending}
+        disabled={!canSave}
+        onSave={() =>
+          update.mutate(
+            { ...saved, tz, dateFmt, weekStart, timeFmt },
+            {
+              onSuccess: () => toast.success(t('settings.saved')),
+              onError: () => {
+                setTz(initial.value);
+                setUnrecognized(initial.unrecognized);
+                setDateFmt(saved.dateFmt ?? 'MMM d');
+                setWeekStart(Number(saved.weekStart ?? 1));
+                setTimeFmt(saved.timeFmt === '24' ? '24' : '12');
+              },
+            },
+          )
+        }
+      />
     </div>
   );
 }
@@ -474,7 +648,7 @@ function ProfileForm({ me }: { me: NonNullable<ReturnType<typeof useMembers>[num
             onClick={() =>
               update.mutate(
                 { id: me.id, patch: { name: name.trim() || me.name, title, avatar_color: color } },
-                { onSuccess: () => toast(t('settings.profile.saved')) },
+                { onSuccess: () => toast.success(t('settings.profile.saved')) },
               )
             }
           >
@@ -487,13 +661,22 @@ function ProfileForm({ me }: { me: NonNullable<ReturnType<typeof useMembers>[num
 }
 
 function PreferencesSec() {
+  const { saved, update } = useSavedPrefs();
+  const key = [saved.home, saved.openTasks, String(saved.confirmDelete)].join('|');
+  return <PreferencesForm key={key} saved={saved} update={update} />;
+}
+
+function PreferencesForm({ saved, update }: { saved: PrefsData; update: ReturnType<typeof useUpdatePreferences> }) {
   const { t } = useTranslation();
-  const { prefs, patch } = usePrefsPatch();
+  const [home, setHome] = useState(saved.home ?? 'home');
+  const [openTasks, setOpenTasks] = useState<'drawer' | 'page'>((saved.openTasks as 'drawer' | 'page') ?? 'drawer');
+  const [confirmDelete, setConfirmDelete] = useState(saved.confirmDelete !== false);
+  const dirty = home !== (saved.home ?? 'home') || openTasks !== ((saved.openTasks as string) ?? 'drawer') || confirmDelete !== (saved.confirmDelete !== false);
   return (
     <div>
       <Heading title={t('settings.preferences.heading')} desc={t('settings.preferences.desc')} />
       <Srow title={t('settings.preferences.home')} desc={t('settings.preferences.homeDesc')}>
-        <Select value={prefs.home ?? 'home'} onValueChange={v => patch({ home: v })}>
+        <Select value={home} onValueChange={setHome}>
           <SelectTrigger className="w-44" data-pref="home">
             <SelectValue />
           </SelectTrigger>
@@ -506,25 +689,25 @@ function PreferencesSec() {
       </Srow>
       <Srow title={t('settings.preferences.openTasks')} desc={t('settings.preferences.openTasksDesc')}>
         <Seg
-          value={(prefs.openTasks as string) ?? 'drawer'}
+          value={openTasks}
           options={[
             ['drawer', t('settings.preferences.openDrawer')],
             ['page', t('settings.preferences.openPage')],
           ]}
-          onChange={v => patch({ openTasks: v as 'drawer' | 'page' })}
+          onChange={v => setOpenTasks(v as 'drawer' | 'page')}
           dataAttr="openTasks"
         />
       </Srow>
       <Srow title={t('settings.preferences.confirmDelete')}>
-        <Toggle
-          pressed={prefs.confirmDelete !== false}
-          data-pref="confirmDelete"
-          onPressedChange={v => patch({ confirmDelete: v })}
-          aria-label={t('settings.preferences.confirmDelete')}
-        >
-          {prefs.confirmDelete !== false ? <Check size={14} /> : <Minus size={14} />}
+        <Toggle pressed={confirmDelete} data-pref="confirmDelete" onPressedChange={setConfirmDelete} aria-label={t('settings.preferences.confirmDelete')}>
+          {confirmDelete ? <Check size={14} /> : <Minus size={14} />}
         </Toggle>
       </Srow>
+      <PrefSaveBar
+        dirty={dirty}
+        pending={update.isPending}
+        onSave={() => update.mutate({ ...saved, home, openTasks, confirmDelete }, { onSuccess: () => toast.success(t('settings.saved')) })}
+      />
     </div>
   );
 }
@@ -612,14 +795,15 @@ function PasswordSec() {
 }
 
 function WorkspaceSec() {
-  const { prefs } = usePrefsPatch();
-  const ws = (prefs.workspace ?? { name: 'Memo', url: 'memo' }) as WorkspacePref;
-  return <WorkspaceForm key={`${ws.name}\0${ws.url}`} ws={ws} />;
+  const prefs = usePreferences() as PrefsData;
+  const saved = mergePrefs(prefs);
+  const ws = (saved.workspace ?? { name: 'Memo', url: 'memo' }) as WorkspacePref;
+  return <WorkspaceForm key={`${ws.name}\0${ws.url}`} ws={ws} saved={saved} />;
 }
 
-function WorkspaceForm({ ws }: { ws: WorkspacePref }) {
+function WorkspaceForm({ ws, saved }: { ws: WorkspacePref; saved: PrefsData }) {
   const { t } = useTranslation();
-  const { patch, update } = usePrefsPatch();
+  const update = useUpdatePreferences();
   const [name, setName] = useState(ws.name);
   const [url, setUrl] = useState(ws.url);
   return (
@@ -643,8 +827,10 @@ function WorkspaceForm({ ws }: { ws: WorkspacePref }) {
           data-ws-save=""
           disabled={update.isPending}
           onClick={() => {
-            patch({ workspace: { ...ws, name: name.trim() || ws.name, url: url.trim() || ws.url } });
-            toast(t('settings.workspace.saved'));
+            update.mutate(
+              { ...saved, workspace: { ...ws, name: name.trim() || ws.name, url: url.trim() || ws.url } },
+              { onSuccess: () => toast.success(t('settings.workspace.saved')) },
+            );
           }}
         >
           {t('settings.workspace.save')}
