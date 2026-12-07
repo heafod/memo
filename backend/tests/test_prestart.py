@@ -31,8 +31,10 @@ from sqlmodel import Session, func, select
 
 from app import crud
 from app.backend_pre_start import (
+    DB_NAME_MAX_LENGTH,
     SETTINGS_ENV_FILE,
     bootstrap_env_errors,
+    database_name_errors,
     missing_admin_vars,
     settings_error_reasons,
 )
@@ -139,6 +141,41 @@ def test_missing_admin_vars_raw_check() -> None:  # R14, R12
     )
 
 
+# ---------- DB-AC1~6：MYSQL_DATABASE 校验（单元） ----------
+
+
+@pytest.mark.parametrize(
+    "name", ["app", "memo", "_x", "A1_b", "a" * DB_NAME_MAX_LENGTH]
+)
+def test_database_name_accepts_valid(name: str) -> None:
+    assert database_name_errors({"MYSQL_DATABASE": name}, {}) == []
+
+
+def test_database_name_unset_is_allowed() -> None:
+    assert database_name_errors({}, {}) == []
+
+
+@pytest.mark.parametrize(
+    "name", ["", "1app", "memo-db", "memo.db", "库名", "app ", "a" * 65]
+)
+def test_database_name_rejects_invalid(name: str) -> None:  # R8
+    errors = database_name_errors({"MYSQL_DATABASE": name}, {})
+    assert len(errors) == 1
+    assert "环境变量 MYSQL_DATABASE" in errors[0]
+    assert "库名须为 1–64 位 ASCII 字母、数字或下划线" in errors[0]
+
+
+def test_database_name_empty_has_distinct_message() -> None:  # R8
+    [message] = database_name_errors({"MYSQL_DATABASE": ""}, {})
+    assert message.startswith("环境变量 MYSQL_DATABASE 不能为空")
+
+
+def test_database_name_reads_dotenv_when_env_missing() -> None:
+    assert database_name_errors({}, {"MYSQL_DATABASE": "memo"}) == []
+    [message] = database_name_errors({}, {"MYSQL_DATABASE": "memo-db"})
+    assert "MYSQL_DATABASE 无效" in message
+
+
 # ---------- AC4：prestart 入口进程（非零退出 + 中文日志） ----------
 
 
@@ -199,6 +236,29 @@ def test_pre_start_exits_nonzero_on_weak_password(
     )
     assert proc.returncode != 0
     assert "不符合密码策略：密码至少 10 位且须含数字或符号" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("db_name", "fragment"),
+    [
+        ("", "环境变量 MYSQL_DATABASE 不能为空"),
+        ("memo-db", "环境变量 MYSQL_DATABASE 无效"),
+        ("a" * 65, "环境变量 MYSQL_DATABASE 无效"),
+    ],
+)
+def test_pre_start_exits_nonzero_on_bad_database_name(
+    db_name: str, fragment: str
+) -> None:  # R8
+    proc = _run_pre_start(
+        {
+            "FIRST_SUPERUSER": "admin@example.com",
+            "FIRST_SUPERUSER_PASSWORD": "Strong-Passw0rd",
+            "MYSQL_DATABASE": db_name,
+        }
+    )
+    assert proc.returncode != 0
+    assert f"prestart 失败：{fragment}" in proc.stderr
+    assert "backend 不会启动" in proc.stderr
 
 
 def test_pre_start_passes_and_waits_for_db() -> None:  # R14
@@ -310,6 +370,8 @@ def test_env_example_placeholders_only() -> None:  # R14, R12
     assert env["SECRET_KEY"] == "changethis"
     assert env["MYSQL_PASSWORD"] == "changethis"
     assert env["MYSQL_ROOT_PASSWORD"] == "changethis"
+    # 库名单一配置项：示例列出默认 app
+    assert env["MYSQL_DATABASE"] == "app"
 
 
 # ---------- 编排静态校验（compose.yml） ----------
@@ -327,7 +389,8 @@ def test_compose_prestart_wiring() -> None:  # R14
     prestart = services["prestart"]
     assert prestart["image"] == services["backend"]["image"]
     assert prestart["command"] == "bash scripts/prestart.sh"
-    assert prestart["depends_on"]["db"]["condition"] == "service_healthy"
+    # 先校验配置（含 MYSQL_DATABASE 空值/非法名）再等数据库；backend 仍要求 prestart 成功
+    assert prestart["depends_on"]["db"]["condition"] == "service_started"
     assert prestart["restart"] == "no"
 
     backend = services["backend"]
@@ -350,8 +413,15 @@ def test_compose_env_and_volumes() -> None:  # R14, R4b, R10
         assert env["FIRST_SUPERUSER"] == "${FIRST_SUPERUSER:-}"
         assert env["FIRST_SUPERUSER_PASSWORD"] == "${FIRST_SUPERUSER_PASSWORD:-}"
         assert env["FILES_DIR"] == "/data/files"
+        # 库名取自单一配置项，未设置时默认 app；显式空值保留为空交由 prestart 拒绝
+        assert env["MYSQL_DATABASE"] == "${MYSQL_DATABASE-app}"
+        assert env["DATABASE_URL"].endswith("/${MYSQL_DATABASE-app}")
+        assert "/app" not in env["DATABASE_URL"]
         for key in env:
+            if key == "MYSQL_DATABASE":
+                continue
             assert key in Settings.model_fields, key
+    assert "MYSQL_DATABASE=${MYSQL_DATABASE-app}" in services["db"]["environment"]
     assert set(compose["volumes"]) == {"app-db-data", "app-files-data"}
     assert "app-db-data:/var/lib/mysql" in services["db"]["volumes"]
     assert services["db"]["image"] == "mysql:8.0.46"

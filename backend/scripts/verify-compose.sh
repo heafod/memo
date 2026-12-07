@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # verify-compose.sh —— R14 一键部署实测（001-plan PR-7/PR-12，AC1–AC6 + 413 + EDITH + snapshot bench）
+# 并覆盖 r1-1917 库名：默认 app / 自定义 memo / 空值与非法的中文报错。
 #
 # 在装有 docker（含 compose v2 插件）的机器上、仓库任意目录执行：
 #   bash backend/scripts/verify-compose.sh
@@ -30,7 +31,7 @@ READY_TIMEOUT="${VERIFY_READY_TIMEOUT:-240}"
 PRESTART_TIMEOUT="${VERIFY_PRESTART_TIMEOUT:-180}"
 POLL_INTERVAL="${VERIFY_POLL_INTERVAL:-3}"
 # env 文件中的全部变量：compose 调用前从进程环境剥离
-ENV_FILE_VARS=(PROJECT_NAME SECRET_KEY MYSQL_ROOT_PASSWORD MYSQL_PASSWORD FIRST_SUPERUSER FIRST_SUPERUSER_PASSWORD FRONTEND_PORT FASTAPI_ENV DATABASE_URL)
+ENV_FILE_VARS=(PROJECT_NAME SECRET_KEY MYSQL_ROOT_PASSWORD MYSQL_PASSWORD FIRST_SUPERUSER FIRST_SUPERUSER_PASSWORD MYSQL_DATABASE FRONTEND_PORT FASTAPI_ENV DATABASE_URL)
 
 declare -a RESULTS=()
 FAILED=0
@@ -45,12 +46,14 @@ check() { # check <描述> <命令...>
   if "$@"; then pass "$desc"; else fail "$desc"; fi
 }
 
-write_env() { # write_env <文件> <管理员用户名> <管理员密码>
+write_env() { # write_env <文件> <管理员用户名> <管理员密码> [库名]
+  local db_name="${4-app}"
   cat >"$1" <<ENV
 PROJECT_NAME=Memo
 SECRET_KEY=$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')
 MYSQL_ROOT_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_urlsafe(16))')
 MYSQL_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_urlsafe(16))')
+MYSQL_DATABASE=${db_name}
 FIRST_SUPERUSER=$2
 FIRST_SUPERUSER_PASSWORD=$3
 FRONTEND_PORT=${PORT}
@@ -119,6 +122,13 @@ spa_ok() { # 构建后的登录页入口（PR-8）：200 + SPA 挂载点 + Vite 
 }
 service_running() { # service_running <项目> <env> <服务>
   [[ -n "$(dc_p "$1" "$2" ps -q --status running "$3")" ]]
+}
+db_env_value() { # db_env_value <项目> <env>：db 容器内实际 MYSQL_DATABASE
+  dc_p "$1" "$2" exec -T db sh -c 'printf %s "$MYSQL_DATABASE"' 2>/dev/null | tr -d '\r'
+}
+db_schemas() { # db_schemas <项目> <env>：db 容器内库列表（每行一个）
+  dc_p "$1" "$2" exec -T db sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "show databases;"' \
+    2>/dev/null | tr -d '\r'
 }
 wait_prestart_exited() { # 等待主项目 prestart 跑完；超时返回 1（调用方判 FAIL）
   local deadline=$((SECONDS + PRESTART_TIMEOUT))
@@ -210,7 +220,8 @@ step_ac2() {
 # ====================== AC6 准备：上传文件 ======================
 step_upload() {
   login "$PW1" >/dev/null
-  PID="$(snapshot | json 'd["projects"][0]["id"]')"
+  # 快照含不可见项目的裁剪行（R24）；按 UUID 排序首行可能是私有项目，取首个可见未归档完整行
+  PID="$(snapshot | json 'next(p["id"] for p in d["projects"] if "status" in p and not p["archived"])')"
   printf 'verify-compose %s\n' "$PROJECT" >"$WORK/持久化校验.txt"
   FILE_ID="$(curl -s -b "$COOKIE" -F "project_id=$PID" -F "file=@$WORK/持久化校验.txt" \
     "$BASE/api/files" | json 'd.get("id","")')"
@@ -296,10 +307,52 @@ step_ac6() {
   check "AC6 上传文件内容字节一致（文件卷持久化）" cmp -s "$WORK/持久化校验.txt" "$WORK/download.txt"
 }
 
-# ====================== AC4：缺变量 / 弱密码 → prestart 非零、backend 不启动 ======================
-run_bad_case() { # run_bad_case <标签> <管理员用户名> <管理员密码> <期望日志片段>
+# ====================== DB 名：默认 app / 自定义 memo ======================
+step_db_name() {
+  say "== DB 名：默认 app 与自定义 memo（同一 compose.yml，仅 MYSQL_DATABASE 不同）"
+  local project_memo="${PROJECT}-memo" env_memo="$WORK/.env.memo" rc
+  local default_db default_schemas memo_db memo_schemas code
+
+  default_db="$(db_env_value "$PROJECT" "$WORK/.env")"
+  check "DB 默认容器 MYSQL_DATABASE=app（实际 ${default_db:-空}）" test "$default_db" = "app"
+  default_schemas="$(db_schemas "$PROJECT" "$WORK/.env")"
+  check "DB 默认库 app 已创建" grep -qx "app" <<<"$default_schemas"
+  check "DB 默认未创建 memo" bash -c '! grep -qx memo <<<"$1"' _ "$default_schemas"
+
+  dc down >/dev/null 2>&1
+  rc=$?
+  check "DB 切自定义库名前停默认栈（退出码 $rc）" test "$rc" -eq 0
+
+  write_env "$env_memo" "$ADMIN" "$PW1" memo
+  PROJECTS_TO_CLEAN+=("$project_memo|$env_memo")
+  dc_p "$project_memo" "$env_memo" up -d --build >/dev/null 2>&1
+  rc=$?
+  check "DB 自定义 memo compose up --build 成功（退出码 $rc）" test "$rc" -eq 0
+  check "DB 自定义 memo prestart 退出码 0" \
+    test "$(container_exit_code "$project_memo" "$env_memo" prestart)" = "0"
+  check "DB 自定义 memo 服务就绪" wait_ready
+
+  memo_db="$(db_env_value "$project_memo" "$env_memo")"
+  check "DB 自定义容器 MYSQL_DATABASE=memo（实际 ${memo_db:-空}）" test "$memo_db" = "memo"
+  memo_schemas="$(db_schemas "$project_memo" "$env_memo")"
+  check "DB 自定义库 memo 已创建" grep -qx "memo" <<<"$memo_schemas"
+  check "DB 自定义未创建 app" bash -c '! grep -qx app <<<"$1"' _ "$memo_schemas"
+
+  code="$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/auth/users/me")"
+  check "DB 自定义 memo 未认证 → 401（实际 $code）" test "$code" = "401"
+  code="$(login "$PW1")"
+  check "DB 自定义 memo 登录 → 200（实际 $code）" test "$code" = "200"
+  code="$(curl -s -o /dev/null -w '%{http_code}' -b "$COOKIE" "$BASE/api/snapshot")"
+  check "DB 自定义 memo snapshot → 200（实际 $code）" test "$code" = "200"
+
+  dc_p "$project_memo" "$env_memo" down -v --remove-orphans >/dev/null 2>&1
+}
+
+# ====================== AC4：缺变量 / 弱密码 / 库名空或非法 → prestart 非零、backend 不启动 ======================
+run_bad_case() { # run_bad_case <标签> <管理员用户名> <管理员密码> <期望日志片段> [库名]
   local label="$1" project="${PROJECT}-$1" env_file="$WORK/.env.$1" rc exit_code logs
-  write_env "$env_file" "$2" "$3"
+  local db_name="${5-app}"
+  write_env "$env_file" "$2" "$3" "$db_name"
   PROJECTS_TO_CLEAN+=("$project|$env_file")
   dc_p "$project" "$env_file" up -d >/dev/null 2>&1
   rc=$?
@@ -321,6 +374,8 @@ step_ac4() {
   dc down >/dev/null 2>&1
   run_bad_case missing-admin "" "" "缺少环境变量 FIRST_SUPERUSER"
   run_bad_case weak-password "$ADMIN" "short1" "不符合密码策略"
+  run_bad_case empty-db "$ADMIN" "$PW1" "环境变量 MYSQL_DATABASE 不能为空" ""
+  run_bad_case invalid-db "$ADMIN" "$PW1" "环境变量 MYSQL_DATABASE 无效" "memo-db"
 }
 
 # ====================== 部署验证：snapshot 大小与 p95（100 次，超标不阻断） ======================
@@ -395,6 +450,7 @@ main() {
   step_ac5
   step_ac6
   step_snapshot_bench
+  step_db_name
   step_ac4
 
   say ""
@@ -404,7 +460,7 @@ main() {
     say "RESULT: FAIL"
     exit 1
   fi
-  say "RESULT: PASS（AC1–AC6 + 413 + EDITH + SNAPSHOT_BENCH）"
+  say "RESULT: PASS（AC1–AC6 + 413 + EDITH + SNAPSHOT_BENCH + DB 名 app/memo）"
 }
 
 if [[ "${VERIFY_SOURCE_ONLY:-0}" != "1" ]]; then

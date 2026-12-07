@@ -6,7 +6,9 @@
 x-backend-env: &backend-env
   PROJECT_NAME: ${PROJECT_NAME:?Variable not set}
   SECRET_KEY: ${SECRET_KEY:?Variable not set}
-  DATABASE_URL: mysql+pymysql://memo:${MYSQL_PASSWORD:?Variable not set}@db:3306/app
+  # 容器库名：未设置默认 app；显式空值/非法名由 prestart 中文报错，不静默回退
+  MYSQL_DATABASE: ${MYSQL_DATABASE-app}
+  DATABASE_URL: mysql+pymysql://memo:${MYSQL_PASSWORD:?Variable not set}@db:3306/${MYSQL_DATABASE-app}
   FILES_DIR: /data/files
   # 管理员账号（R12）：仅取自环境变量；缺失或不符密码策略由 prestart 中文报错并非零退出
   FIRST_SUPERUSER: ${FIRST_SUPERUSER:-}
@@ -26,7 +28,7 @@ services:
       - app-db-data:/var/lib/mysql
     environment:
       - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:?Variable not set}
-      - MYSQL_DATABASE=app
+      - MYSQL_DATABASE=${MYSQL_DATABASE-app}
       - MYSQL_USER=memo
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:?Variable not set}
     command:
@@ -43,7 +45,9 @@ services:
       dockerfile: Dockerfile
     depends_on:
       db:
-        condition: service_healthy
+        # 先校验配置再等待数据库：空值/非法库名由 prestart 中文报错并非零退出；
+        # prestart 内部仍会等待数据库就绪后才迁移。
+        condition: service_started
     command: bash scripts/prestart.sh
     environment: *backend-env
     restart: "no"

@@ -187,7 +187,14 @@ docker compose -p shimproj-raw -f x --project-directory y --env-file "$WORK/.env
 
 def test_ac5_baseline_taken_after_upload() -> None:  # R14
     """上传使 files +1；AC5 基线在上传后重取，计数项 PASS（旧逻辑会误报 FAIL）。"""
-    env = _setup("baseline", snapshot={"files": [{"id": "seed"}], "notifs": [1]})
+    env = _setup(
+        "baseline",
+        snapshot={
+            "files": [{"id": "seed"}],
+            "notifs": [1],
+            "projects": [{"id": "p1", "status": "active", "archived": False}],
+        },
+    )
     proc = _run(
         env,
         """
@@ -201,10 +208,13 @@ echo "OLD_BASELINE=$OLD_BASELINE NOW=$NOW"
     )
     out = proc.stdout
     assert "PASS  AC6 上传文件成功" in out, out + proc.stderr
-    assert "PASS  AC5 实体计数不增（files=2,notifs=1）" in out, out
+    assert "PASS  AC5 实体计数不增（files=2,notifs=1,projects=1）" in out, out
     assert "PASS  AC5[重启] prestart 确已重跑" in out
     # 旧口径（上传前基线）与当前计数必然不等——即原 :197 的误报来源
-    assert "OLD_BASELINE=files=1,notifs=1 NOW=files=2,notifs=1" in out
+    assert (
+        "OLD_BASELINE=files=1,notifs=1,projects=1 NOW=files=2,notifs=1,projects=1"
+        in out
+    )
 
 
 @pytest.mark.parametrize("tool", ["bash"])
