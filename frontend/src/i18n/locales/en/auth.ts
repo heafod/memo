@@ -8,6 +8,8 @@ export default {
     hidePassword: 'Hide password',
     submit: 'Sign in',
     submitting: 'Signing in…',
+    selectTenant: 'Choose a tenant',
+    useAnotherAccount: 'Use another account',
     errors: {
       required: 'Enter username and password',
     },

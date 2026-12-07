@@ -37,9 +37,49 @@ export interface paths {
         put?: never;
         /**
          * Login
-         * @description 登录（R12）：核验通过即签发签名会话 Cookie；失败 detail 中文（R8）。
+         * @description 登录（R12/D3）：控制库校验；多租户先返回租户列表。
          */
         post: operations["auth-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/switch-tenant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch Tenant
+         * @description 切换租户（D3）：只接受当前账号的 active membership；不回落默认租户。
+         */
+        post: operations["auth-switch_tenant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/tenants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tenants
+         * @description 当前账号可切换的 active 租户列表（选租户页与切换菜单共用）。
+         */
+        get: operations["auth-list_tenants"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -75,7 +115,7 @@ export interface paths {
         };
         /**
          * Read Me
-         * @description 当前登录用户（R12 认证例外断言的受保护哨兵端点）。
+         * @description 当前登录用户与租户（R12 认证例外断言的受保护哨兵端点）。
          */
         get: operations["auth-read_me"];
         put?: never;
@@ -97,7 +137,7 @@ export interface paths {
         put?: never;
         /**
          * Change Password
-         * @description 改密（R12）：旧密码错误 400；新密码不符策略 422（schema 层）。
+         * @description 改密（R12）：控制库校验旧密码；递增 sv 使旧 Cookie 立即失效。
          */
         post: operations["auth-change_password"];
         delete?: never;
@@ -159,13 +199,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /**
-         * Reorder Projects
-         * @description 侧栏上移 / 下移：一次请求、一个事务写 order（PR-19 P19-AC3 / R23）。
-         *
-         *     ``ids`` 必须恰好是当前可访问、未归档、未完成项目的一个排列；成功 204。
-         *     先锁表再算集合，避免与新建 / 归档并发导致半更新。
-         */
+        /** Reorder Projects */
         put: operations["projects-reorder_projects"];
         post?: never;
         delete?: never;
@@ -201,12 +235,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Duplicate Project
-         * @description 复制项目（PR-18 AC28 / R28）：名加「 copy」，status=planning，milestones=[]，
-         *     private 继承，members=[我, lead]，key 由 makeKey 生成；任务全复制且 status=todo，
-         *     保留原 fav/created；一次事务（1 created project + 每任务 1 created）。
-         */
+        /** Duplicate Project */
         post: operations["projects-duplicate_project"];
         delete?: never;
         options?: never;
@@ -1683,6 +1712,14 @@ export interface components {
             /** Note */
             note?: string | null;
         };
+        /** SwitchTenantIn */
+        SwitchTenantIn: {
+            /**
+             * Tenant Id
+             * Format: uuid
+             */
+            tenant_id: string;
+        };
         /** TaskCreate */
         TaskCreate: {
             /**
@@ -1854,6 +1891,30 @@ export interface components {
             /** Desc */
             desc?: string | null;
         };
+        /** TenantChoice */
+        TenantChoice: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Slug */
+            slug: string;
+            /** Name */
+            name: string;
+            /** Role */
+            role: string;
+        };
+        /** TenantSelection */
+        TenantSelection: {
+            /**
+             * Requires Tenant Selection
+             * @default true
+             */
+            requires_tenant_selection: boolean;
+            /** Tenants */
+            tenants: components["schemas"]["TenantChoice"][];
+        };
         /** UserPublic */
         UserPublic: {
             /**
@@ -1865,6 +1926,14 @@ export interface components {
             username: string;
             /** Owner Member Id */
             owner_member_id: string | null;
+            /** Tenant Id */
+            tenant_id?: string | null;
+            /** Tenant Slug */
+            tenant_slug?: string | null;
+            /** Tenant Name */
+            tenant_name?: string | null;
+            /** Role */
+            role?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1927,6 +1996,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/json": components["schemas"]["UserPublic"] | components["schemas"]["TenantSelection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "auth-switch_tenant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwitchTenantIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/json": components["schemas"]["UserPublic"];
                 };
             };
@@ -1937,6 +2039,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "auth-list_tenants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantChoice"][];
                 };
             };
         };

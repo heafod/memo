@@ -48,8 +48,19 @@ def create_user(
 
 
 def update_password(session: Session, user: User, new_password: str) -> User:
-    """改密（R12）：写新哈希；旧会话 Cookie 在过期前仍有效（plan 已接受残留风险）。"""
-    user.hashed_password = get_password_hash(new_password)
+    """改密（R12）：控制库存在该账号时写控制库哈希并递增 sv；业务库保持哨兵。"""
+    from app.control import crud as control_crud
+    from app.control.bootstrap import SENTINEL_PASSWORD_HASH
+    from app.control.db import control_engine
+    from app.control.models import PlatformUser
+
+    with Session(control_engine) as control:
+        platform_user = control.get(PlatformUser, user.id)
+        if platform_user is not None:
+            control_crud.update_password(control, platform_user, new_password)
+            user.hashed_password = SENTINEL_PASSWORD_HASH
+        else:
+            user.hashed_password = get_password_hash(new_password)
     session.add(user)
     session.commit()
     session.refresh(user)

@@ -8,6 +8,8 @@ export default {
     hidePassword: '隐藏密码',
     submit: '登录',
     submitting: '登录中…',
+    selectTenant: '选择要进入的租户',
+    useAnotherAccount: '使用其他账号',
     errors: {
       required: '请输入用户名和密码',
     },

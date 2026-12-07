@@ -1,21 +1,29 @@
-"""认证路由（R12）：登录 / 登出 / 改密；错误 detail 一律中文（R8）。
+"""认证路由（R12 + 多租户 D3/D4）：控制库登录、选租户、切换、改密。
 
-会话载体：签名会话 Cookie（itsdangerous，载荷含 user id 与过期时间）；
-登出清除 Cookie；首版不做服务端会话失效（改密后旧 Cookie 在过期前仍有效）。
+- 登录：控制库校验账号密码；单租户直接签发业务 Cookie；多租户返回租户列表
+  并只签发“待选租户”Cookie，不直接给业务 Cookie。
+- 切换：``POST /api/auth/switch-tenant`` 校验 active membership 后重签 Cookie。
+- Cookie 载荷：``uid`` + ``tid`` + ``sv``（账号会话版本）+ ``mv``（成员关系版本）。
+- 改密：更新控制库哈希并递增 ``sv``，旧 Cookie 立即失效。
 """
 
 import uuid
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from pwdlib.exceptions import UnknownHashError
 from pydantic import BaseModel, field_validator
+from sqlmodel import Session
 
-from app import crud
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import ControlSessionDep, CurrentContext
+from app.control import crud as control_crud
+from app.control.models import PlatformUser, TenantMembership
 from app.core.security import (
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
+    SessionData,
     check_password_policy,
     create_session_token,
+    read_session_token,
     verify_password,
 )
 from app.models import User
@@ -42,18 +50,67 @@ class ChangePasswordIn(BaseModel):
         return value
 
 
+class TenantChoice(BaseModel):
+    id: uuid.UUID
+    slug: str
+    name: str
+    role: str
+
+
 class UserPublic(BaseModel):
     id: uuid.UUID
     username: str
     owner_member_id: uuid.UUID | None
+    tenant_id: uuid.UUID | None = None
+    tenant_slug: str | None = None
+    tenant_name: str | None = None
+    role: str | None = None
 
     @classmethod
-    def of(cls, user: User) -> UserPublic:
+    def of(
+        cls,
+        user: User,
+        tenant_id: uuid.UUID | None = None,
+        tenant_slug: str | None = None,
+        tenant_name: str | None = None,
+        role: str | None = None,
+    ) -> UserPublic:
         return cls(
             id=user.id,
             username=user.username,
             owner_member_id=user.owner_member_id,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+            tenant_name=tenant_name,
+            role=role,
         )
+
+    @classmethod
+    def for_membership(
+        cls,
+        platform_user: PlatformUser,
+        membership: TenantMembership,
+        tenant_slug: str,
+        tenant_name: str,
+    ) -> UserPublic:
+        return cls(
+            id=platform_user.id,
+            username=platform_user.username,
+            owner_member_id=membership.member_id,
+            tenant_id=membership.tenant_id,
+            tenant_slug=tenant_slug,
+            tenant_name=tenant_name,
+            role=membership.role,
+        )
+
+
+class TenantSelection(BaseModel):
+    requires_tenant_selection: bool = True
+    tenants: list[TenantChoice]
+
+
+class SwitchTenantIn(BaseModel):
+    tenant_id: uuid.UUID
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -67,16 +124,131 @@ def _set_session_cookie(response: Response, token: str) -> None:
     )
 
 
-@router.post("/login", response_model=UserPublic)
-def login(payload: LoginIn, session: SessionDep, response: Response) -> UserPublic:
-    """登录（R12）：核验通过即签发签名会话 Cookie；失败 detail 中文（R8）。"""
-    user = crud.authenticate(session, payload.username, payload.password)
-    if user is None:
+def _require_payload(request: Request) -> SessionData:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if not token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="未认证")
+    payload = read_session_token(token)
+    if payload is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="会话无效或已过期"
+        )
+    return payload
+
+
+def _platform_user_for_payload(session: Session, payload: SessionData) -> PlatformUser:
+    user = control_crud.get_platform_user_by_id(session, payload.user_id)
+    if (
+        user is None
+        or user.status != "active"
+        or payload.session_version is None
+        or payload.session_version != user.session_version
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="会话无效或已过期"
+        )
+    return user
+
+
+@router.post("/login", response_model=UserPublic | TenantSelection)
+def login(
+    payload: LoginIn,
+    session: ControlSessionDep,
+    response: Response,
+) -> UserPublic | TenantSelection:
+    """登录（R12/D3）：控制库校验；多租户先返回租户列表。"""
+    platform_user = control_crud.authenticate(
+        session, payload.username, payload.password
+    )
+    if platform_user is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="用户名或密码错误"
         )
-    _set_session_cookie(response, create_session_token(user.id))
-    return UserPublic.of(user)
+    memberships = control_crud.active_memberships(session, platform_user.id)
+    if not memberships:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="该账号未加入任何租户"
+        )
+    if len(memberships) == 1:
+        membership, tenant = memberships[0]
+        _set_session_cookie(
+            response,
+            create_session_token(
+                platform_user.id,
+                tenant.id,
+                platform_user.session_version,
+                membership.membership_version,
+            ),
+        )
+        return UserPublic.for_membership(
+            platform_user, membership, tenant.slug, tenant.name
+        )
+    _set_session_cookie(
+        response,
+        create_session_token(
+            platform_user.id, None, platform_user.session_version, None
+        ),
+    )
+    return TenantSelection(
+        tenants=[
+            TenantChoice(
+                id=tenant.id, slug=tenant.slug, name=tenant.name, role=membership.role
+            )
+            for membership, tenant in memberships
+        ]
+    )
+
+
+@router.post("/switch-tenant", response_model=UserPublic)
+def switch_tenant(
+    payload: SwitchTenantIn,
+    request: Request,
+    session: ControlSessionDep,
+    response: Response,
+) -> UserPublic:
+    """切换租户（D3）：只接受当前账号的 active membership；不回落默认租户。"""
+    session_payload = _require_payload(request)
+    platform_user = _platform_user_for_payload(session, session_payload)
+    membership = control_crud.get_membership(
+        session, platform_user.id, payload.tenant_id
+    )
+    tenant = control_crud.get_tenant(session, payload.tenant_id)
+    if (
+        membership is None
+        or membership.status != "active"
+        or tenant is None
+        or tenant.status != "active"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该租户"
+        )
+    _set_session_cookie(
+        response,
+        create_session_token(
+            platform_user.id,
+            tenant.id,
+            platform_user.session_version,
+            membership.membership_version,
+        ),
+    )
+    return UserPublic.for_membership(
+        platform_user, membership, tenant.slug, tenant.name
+    )
+
+
+@router.get("/tenants", response_model=list[TenantChoice])
+def list_tenants(request: Request, session: ControlSessionDep) -> list[TenantChoice]:
+    """当前账号可切换的 active 租户列表（选租户页与切换菜单共用）。"""
+    payload = _require_payload(request)
+    platform_user = _platform_user_for_payload(session, payload)
+    return [
+        TenantChoice(
+            id=tenant.id, slug=tenant.slug, name=tenant.name, role=membership.role
+        )
+        for membership, tenant in control_crud.active_memberships(
+            session, platform_user.id
+        )
+    ]
 
 
 @router.post("/logout")
@@ -87,20 +259,42 @@ def logout(response: Response) -> dict[str, bool]:
 
 
 @router.get("/users/me", response_model=UserPublic)
-def read_me(current_user: CurrentUser) -> UserPublic:
-    """当前登录用户（R12 认证例外断言的受保护哨兵端点）。"""
-    return UserPublic.of(current_user)
+def read_me(context: CurrentContext) -> UserPublic:
+    """当前登录用户与租户（R12 认证例外断言的受保护哨兵端点）。"""
+    return UserPublic.of(
+        context.user,
+        tenant_id=context.tenant.id,
+        tenant_slug=context.tenant.slug,
+        tenant_name=context.tenant.name,
+        role=context.membership.role,
+    )
 
 
 @router.post("/password", response_model=UserPublic)
 def change_password(
-    payload: ChangePasswordIn, session: SessionDep, current_user: CurrentUser
+    payload: ChangePasswordIn,
+    session: ControlSessionDep,
+    context: CurrentContext,
 ) -> UserPublic:
-    """改密（R12）：旧密码错误 400；新密码不符策略 422（schema 层）。"""
-    verified, _ = verify_password(payload.old_password, current_user.hashed_password)
+    """改密（R12）：控制库校验旧密码；递增 sv 使旧 Cookie 立即失效。"""
+    plain_user = control_crud.get_platform_user_by_id(session, context.platform_user.id)
+    if plain_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="会话无效或已过期"
+        )
+    try:
+        verified, _ = verify_password(payload.old_password, plain_user.hashed_password)
+    except UnknownHashError, ValueError:
+        verified = False
     if not verified:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="旧密码错误"
         )
-    updated = crud.update_password(session, current_user, payload.new_password)
-    return UserPublic.of(updated)
+    control_crud.update_password(session, plain_user, payload.new_password)
+    return UserPublic.of(
+        context.user,
+        tenant_id=context.tenant.id,
+        tenant_slug=context.tenant.slug,
+        tenant_name=context.tenant.name,
+        role=context.membership.role,
+    )

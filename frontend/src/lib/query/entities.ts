@@ -43,7 +43,7 @@ const ENTITY_KEYS = [
 ] as const;
 type EntityKey = (typeof ENTITY_KEYS)[number];
 
-export const snapshotKey = ['snapshot'] as const;
+export const snapshotKey = (tenantId: string) => ['snapshot', tenantId] as const;
 
 async function fetchSnapshot(): Promise<Snapshot> {
   const { data, error, response } = await api.GET('/api/snapshot');
@@ -70,15 +70,19 @@ async function loadSnapshot(): Promise<Snapshot> {
   return snap;
 }
 
-export const snapshotQueryOptions = queryOptions({
-  queryKey: snapshotKey,
-  queryFn: loadSnapshot,
-  staleTime: Infinity,
-  retry: false,
-});
+const snapshotQueryOptions = (tenantId: string) =>
+  queryOptions({
+    queryKey: snapshotKey(tenantId),
+    queryFn: loadSnapshot,
+    staleTime: Infinity,
+    retry: false,
+  });
 
-/** 应用外壳用：快照加载状态（成功后各实体 key 已就绪）。 */
-export const useSnapshotLoader = () => useQuery(snapshotQueryOptions);
+/** 应用外壳用：按当前租户 tid 拉快照（成功后各实体 key 已就绪）。 */
+export const useSnapshotLoader = () => {
+  const tenantId = useMe().data?.tenant_id;
+  return useQuery({ ...snapshotQueryOptions(tenantId ?? 'none'), enabled: Boolean(tenantId) });
+};
 
 // 实体 key 被 invalidate 时的重拉来源（有独立列表端点的只拉该端点，其余重拉快照）。9c 起由 mutations.ts 的 meta.invalidates 触发。
 async function list<T>(p: Promise<{ data?: T; error?: unknown; response: Response }>): Promise<T> {

@@ -24,7 +24,7 @@ from pathlib import Path
 
 from sqlalchemy.engine.url import make_url
 
-from tests.mysql_isolation import ensure_isolated_database
+from tests.mysql_isolation import drop_isolated_database, ensure_isolated_database
 
 _DEFAULT_DEV_URL = "mysql+pymysql://memo:changethis@127.0.0.1:3306/app"
 _REPO_ROOT_ENV = Path(__file__).resolve().parents[2] / ".env"
@@ -117,13 +117,25 @@ def _prepare_test_db() -> Generator[None]:
     from alembic import command
     from alembic.config import Config
 
+    from app.control.bootstrap import bootstrap_default_tenant
+    from app.control.db import control_engine
+    from app.core.db import engine
     from app.initial_data import init
+
+    # 每次会话从空库开始：残留账号/租户会破坏依赖固定账号的用例（如
+    # test_initial_data 的单管理员断言），也让本地重跑与 CI 一次性库一致。
+    engine.dispose()
+    control_engine.dispose()
+    drop_isolated_database(_dev_url, _TEST_DB)
+    drop_isolated_database(_dev_url, f"{_TEST_DB}_control")
+    _ensure_test_database(_dev_url, _TEST_DB)
 
     backend_dir = Path(__file__).resolve().parents[1]
     config = Config(str(backend_dir / "alembic.ini"))
     config.set_main_option("script_location", str(backend_dir / "app" / "alembic"))
     command.upgrade(config, "head")
     init()
+    bootstrap_default_tenant()
     yield
 
 

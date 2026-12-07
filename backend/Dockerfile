@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY ./scripts /app/scripts
 
-COPY ./pyproject.toml ./alembic.ini /app/
+COPY ./pyproject.toml ./alembic.ini ./alembic_control.ini /app/
 
 COPY ./app /app/app
 

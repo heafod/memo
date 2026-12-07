@@ -22,6 +22,7 @@ Owner 衔接（调度方核定）：PR-3 已建最小 Owner 记录（email=FIRST
 
 import logging
 
+from sqlalchemy import Engine
 from sqlmodel import Session, col, select
 
 from app import crud, seed_data
@@ -481,9 +482,13 @@ def seed_domain_data(session: Session) -> None:
     _seed_saved_views(session, projects)
 
 
-def init() -> None:
-    """幂等创建管理员、关联 Owner 成员并灌入演示种子（R5、R12、R13）。"""
-    with Session(engine) as session:
+def init(db_engine: Engine | None = None) -> None:
+    """幂等创建管理员、关联 Owner 成员并灌入演示种子（R5、R12、R13）。
+
+    ``db_engine`` 缺省为全局业务库 engine（prestart/tenant #1）；测试或
+    租户开通流程可显式传入目标租户库，避免绕过 SessionDep 的隐式全局连接。
+    """
+    with Session(db_engine or engine) as session:
         user = crud.get_user_by_username(session, settings.FIRST_SUPERUSER)
         if user is None:
             owner = _ensure_owner_member(session)
