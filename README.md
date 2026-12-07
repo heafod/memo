@@ -114,6 +114,7 @@ uv run python -m app.mcp
 
 ```bash
 cp .env.example .env
+# .env 已被 .gitignore 忽略，不会进入版本库，也不会弄脏工作区
 # 编辑 .env：
 #   FIRST_SUPERUSER / FIRST_SUPERUSER_PASSWORD —— 管理员账号（必填；密码至少 10 位且须含数字或符号）
 #   SECRET_KEY / MYSQL_ROOT_PASSWORD           —— 换成随机值（占位值 changethis 在非开发环境会被拒绝）
@@ -128,7 +129,7 @@ docker compose up --build
 - **配置有误**（管理员变量缺失、初始密码不符策略、数据库名为空或非法等）时 `prestart` 以中文原因非零退出，`backend` 不会启动：`docker compose logs prestart` 查看原因。
 - **数据持久化**：数据库与上传文件分别存于卷 `app-db-data`、`app-files-data`；`docker compose down` 后重新 `up` 数据仍在，`down -v` 会一并删除。
 - **上传大小**：单文件上限 10MB；超过 11MB 的上传无论是否已认证都返回 413（由 nginx 拦截）；10–11MB 之间由后端处理，先校验认证、再校验大小。两处 413 的 `detail` 均为「文件过大，单个文件不能超过 10MB」。
-- 默认叠加 `compose.override.yml`（开发：暴露 db `5432`、backend `8000`，`FASTAPI_ENV=development`）；生产部署用 `docker compose -f compose.yml up -d --build`。
+- 默认叠加 `compose.override.yml`（开发：暴露 db `3306`、backend `8000`，`FASTAPI_ENV=development`）；生产部署用 `docker compose -f compose.yml up -d --build`。
 - 部署实测脚本：`bash backend/scripts/verify-compose.sh`（独立项目名，逐项 PASS/FAIL，结束自动 `down -v` 清理）。
 
 ## 仓库结构
