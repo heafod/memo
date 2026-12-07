@@ -5,6 +5,7 @@ import { TaskCalendar } from '@/components/app/task-calendar';
 import { useCreateDialogs } from '@/components/app/create-dialogs';
 import { TaskList, ViewToolbar } from '@/components/app/task-list';
 import { Button } from '@/components/ui/button';
+import { DiagnoseButton } from '@/components/app/assist-ui';
 import { daysFromToday } from '@/lib/domain/dates';
 import { isOverdue, type Sort, sortTasks } from '@/lib/domain/tasks';
 import { useEvents, useMeId, useMembers } from '@/lib/query/entities';
@@ -92,6 +93,7 @@ export function MyTasksPage() {
             </button>
           ))}
         </div>
+        <DiagnoseButton scope="workbench" />
         <Button onClick={() => newTask({ assigneeId: meId })}>
           <Plus />
           {t('write.newTask.open')}

@@ -9,7 +9,7 @@
 
   1. 领域实体表 + 账号 / 偏好 / 关联表齐备：team、member、project、task、subtask、comment、
      activity、notif、file、event、saved_view、user、preference、
-     project_member_link、task_dep_link、task_subtask_link（另增账号隔离的 project_creation_intent，共 17 张）；
+     project_member_link、task_dep_link、task_subtask_link（另增账号隔离的 project_creation_intent、assist_model_config，共 18 张）；
   2. 关系字段用关联表：project_member_link（项目↔成员）、task_dep_link（任务↔被依赖任务）、
      task_subtask_link（父任务↔子任务清单项，含顺序列，子任务唯一挂一个父任务）；
   3. 弱结构数组用 MySQL JSON：task.labels、project.milestones、comment.reactions、
@@ -67,6 +67,7 @@ DOMAIN_TABLES = {
     "project_member_link",
     "task_dep_link",
     "task_subtask_link",
+    "assist_model_config",
 }
 
 

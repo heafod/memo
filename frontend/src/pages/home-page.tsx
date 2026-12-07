@@ -8,6 +8,7 @@ import { Stat } from '@/components/app/stat';
 import { useCreateDialogs } from '@/components/app/create-dialogs';
 import { AvatarStack, MemberAvatar, PriorityIcon, ProgressBar, ProjectDot, ProjectIcon, ProjectStatusBadge } from '@/components/app/domain-ui';
 import { Button } from '@/components/ui/button';
+import { DiagnoseButton } from '@/components/app/assist-ui';
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -83,7 +84,8 @@ export function HomePage() {
           <h1 className="text-2xl font-semibold">{t('home.title', { g: greet, name: me?.name ?? '' })}</h1>
           <p className="mt-1 text-sm text-muted-foreground">{t('home.subtitle', { date: dateLine })}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <DiagnoseButton scope="workbench" />
           <Button variant="secondary" className="max-md:hidden" onClick={newProject}>
             <FolderPlus />
             {t('write.newProject.open')}

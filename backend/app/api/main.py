@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.routes import (
+    assist,
     comments,
     events,
     files,
@@ -34,3 +35,4 @@ api_router.include_router(preferences.router)
 api_router.include_router(events.router)
 api_router.include_router(saved_views.router)
 api_router.include_router(files.router)
+api_router.include_router(assist.router)

@@ -564,3 +564,70 @@ class CreationOrderInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     order: float = Field(allow_inf_nan=False)
     mode: Literal["automatic", "explicit"]
+
+
+class AssistModelConfigPublic(BaseModel):
+    """读取辅助模型配置（R31）：密钥脱敏，不含明文。"""
+
+    model_config = ConfigDict(extra="forbid")
+    configured: bool
+    endpoint_url: str | None = None
+    model_id: str | None = None
+    api_key_masked: str | None = None
+
+
+class AssistModelConfigUpdate(BaseModel):
+    """写入辅助模型配置（R31）。``api_key`` 省略或空串表示保留原密钥。"""
+
+    model_config = ConfigDict(extra="forbid")
+    endpoint_url: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
+    model_id: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    api_key: str | None = Field(default=None, max_length=500)
+
+
+class AssistNormalizeRequest(BaseModel):
+    """填写规范化请求：仅建议，不写库（IA-AC2）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    entity_type: Literal["project", "task"]
+    name: str | None = Field(default=None, max_length=120)
+    title: str | None = Field(default=None, max_length=200)
+    desc: str | None = Field(default=None, max_length=4000)
+    status: str | None = Field(default=None, max_length=16)
+    priority: str | None = Field(default=None, max_length=16)
+    due: str | None = Field(default=None, max_length=32)
+
+
+class AssistNormalizeSuggestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = None
+    title: str | None = None
+    desc: str | None = None
+    status: str | None = None
+    priority: str | None = None
+    due: str | None = None
+    summary: str = ""
+
+
+class AssistNormalizeResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    suggestion: AssistNormalizeSuggestion
+
+
+class AssistDiagnoseRequest(BaseModel):
+    """诊断请求：只读，不写库（IA-AC3）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["project", "task", "workbench"]
+    project_id: uuid.UUID | None = None
+    task_id: uuid.UUID | None = None
+
+
+class AssistDiagnoseResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    diagnosis: str
+    facts: list[str] = Field(default_factory=list)

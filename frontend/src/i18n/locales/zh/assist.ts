@@ -1,0 +1,25 @@
+// 产品内辅助（R31）
+export default {
+  normalize: '规范化',
+  normalizeApplied: '已预填规范化建议，请确认后保存',
+  diagnose: '诊断',
+  diagnoseTitle: '辅助诊断',
+  diagnoseHint: '根据当前可见数据生成的中文建议；诊断本身不会写入数据。',
+  facts: '依据事实',
+  apply: '应用建议',
+  close: '关闭',
+  settings: {
+    heading: '辅助模型',
+    desc: '为填写规范化与诊断配置一个模型调用端点（实例级；可选）。密钥不会进入仓库。',
+    endpoint: '接口地址',
+    endpointHint: 'OpenAI 兼容 chat completions 基址，例如 https://example.com/v1',
+    modelId: '模型标识',
+    apiKey: '密钥',
+    apiKeyHint: '留空则保留已保存的密钥',
+    apiKeyMasked: '当前密钥',
+    save: '保存配置',
+    saved: '辅助模型配置已保存',
+    notConfigured: '尚未配置。未配置时仍可正常使用项目与任务，仅辅助不可用。',
+    configured: '已配置',
+  },
+} as const;

@@ -60,6 +60,7 @@ import { type Member, type Project, type Task, useMeId, useMembers, usePreferenc
 import { type TaskPatch, useCreateComment, useDeleteComment, useUpdateTask, useUploadFiles } from '@/lib/query/mutations';
 import { useVisibleActivity, useVisibleComments, useVisibleFiles, useVisibleProjects, useVisibleSubtasks, useVisibleTasks } from '@/lib/query/visibility';
 import { cn } from '@/lib/utils';
+import { AssistToolbar, DrawerTaskNormalize } from '@/components/app/assist-ui';
 
 /**
  * 任务详情抽屉（原型 overlays/drawer.js）。9a 只读展示；9c 写面：标记完成 / 重新打开、收藏星标、标题与属性编辑、
@@ -422,6 +423,26 @@ function DrawerTaskBody({ task, project, full, onToggleFull }: { task: Task; pro
           )}
         </dl>
 
+        <AssistToolbar>
+          <DrawerTaskNormalize
+            getFields={() => ({
+              title: task.title,
+              desc: task.desc,
+              status: task.status,
+              priority: task.priority,
+              due: task.due,
+            })}
+            onConfirm={s => {
+              const body: TaskPatch = {};
+              if (s.title) body.title = s.title;
+              if (s.desc != null) body.desc = s.desc.includes('<') ? s.desc : `<p>${s.desc}</p>`;
+              if (s.status) body.status = s.status as TaskStatus;
+              if (s.priority) body.priority = s.priority as Priority;
+              if (s.due !== undefined && s.due !== null) body.due = s.due;
+              if (Object.keys(body).length) patch(body);
+            }}
+          />
+        </AssistToolbar>
         <DescriptionEditor key={task.id} html={task.desc} onCommit={v => patch({ desc: v })} />
 
         <SubtaskSection task={task} subs={subs} onOpen={setSubOpen} />

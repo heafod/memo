@@ -1,4 +1,5 @@
 import activity from './activity';
+import assist from './assist';
 import app from './app';
 import auth from './auth';
 import calendar from './calendar';
@@ -30,6 +31,7 @@ import settings from './settings';
 // English resources (R8); keys 1:1 with zh.
 export const en = {
   activity,
+  assist,
   app,
   auth,
   calendar,

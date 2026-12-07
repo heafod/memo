@@ -23,6 +23,7 @@ import { FavButton } from '@/components/app/fav-button';
 import { PickList } from '@/components/app/pickers';
 import { ProjectDropdownItems } from '@/components/app/project-menu-items';
 import { useLeaveProjectPage, useProjectShareEdit } from '@/components/app/project-share-edit';
+import { DiagnoseButton } from '@/components/app/assist-ui';
 import { TaskCalendar } from '@/components/app/task-calendar';
 import { TimelineSection } from '@/components/app/task-timeline';
 import { projectMilestones } from '@/lib/domain/timeline';
@@ -145,6 +146,7 @@ function ProjectHeader({ projectId, tab, savedViews }: { projectId: string; tab:
         <span className="flex-1" />
         {/* 页头入口（原型 pages/project.js 第 64–69 行）：头像堆叠、添加成员、分享打开 Share，齿轮打开「项目设置」（PR-15b，R25） */}
         <div className="flex items-center gap-1">
+          <DiagnoseButton scope="project" projectId={p.id} />
           <button type="button" className="flex" onClick={() => shareEdit.share(p)} aria-label={t('write.projectShare.members')} data-header-members="">
             <AvatarStack ids={p.member_ids} members={members} max={5} />
           </button>
