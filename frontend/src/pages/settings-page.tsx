@@ -811,7 +811,7 @@ function AssistSec() {
                 id="assist-endpoint"
                 value={endpoint}
                 onChange={e => setEndpoint(e.target.value)}
-                placeholder="https://example.com/v1"
+                placeholder={t('settings.assist.endpointPlaceholder')}
               />
               <p className="text-[12px] text-muted-foreground">{t('settings.assist.endpointHint')}</p>
             </div>

@@ -123,6 +123,7 @@ export default {
     desc: 'Configure one model endpoint for normalize and diagnose (optional). Secrets stay out of the repo.',
     endpoint: 'Endpoint URL',
     endpointHint: 'OpenAI-compatible base URL',
+    endpointPlaceholder: 'https://example.com/v1',
     modelId: 'Model id',
     apiKey: 'API key',
     apiKeyHint: 'Leave blank to keep the saved key',

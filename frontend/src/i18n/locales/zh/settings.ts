@@ -123,6 +123,7 @@ export default {
     desc: '为填写规范化与诊断配置一个模型调用端点（实例级；可选）。密钥不会进入仓库。',
     endpoint: '接口地址',
     endpointHint: 'OpenAI 兼容 chat completions 基址，例如 https://example.com/v1',
+    endpointPlaceholder: 'https://example.com/v1',
     modelId: '模型标识',
     apiKey: '密钥',
     apiKeyHint: '留空则保留已保存的密钥',

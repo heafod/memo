@@ -126,7 +126,7 @@ def _chat_completions(
         if not isinstance(content, str) or not content.strip():
             raise ValueError("empty")
         return content.strip()
-    except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError):
+    except KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError:
         raise HTTPException(status_code=503, detail=_BAD_RESPONSE) from None
 
 
@@ -185,22 +185,18 @@ def normalize(
         "只包含建议修改的字段键（name/title/desc/status/priority/due）以及 summary（中文简述）。"
         "不得发明业务新字段；描述保持简洁中文；不要输出 Markdown 围栏以外的说明。"
     )
-    user = "请规范化以下字段并返回 JSON：\n" + json.dumps(
-        fields, ensure_ascii=False
-    )
+    user = "请规范化以下字段并返回 JSON：\n" + json.dumps(fields, ensure_ascii=False)
     raw = _chat_completions(
         config,
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
     )
     try:
         obj = _extract_json_object(raw)
-    except (ValueError, json.JSONDecodeError):
+    except ValueError, json.JSONDecodeError:
         raise HTTPException(status_code=503, detail=_BAD_RESPONSE) from None
     suggestion = AssistNormalizeSuggestion(
         name=(
-            _opt_str(obj.get("name"), 120)
-            if payload.entity_type == "project"
-            else None
+            _opt_str(obj.get("name"), 120) if payload.entity_type == "project" else None
         ),
         title=(
             _opt_str(obj.get("title"), 200) if payload.entity_type == "task" else None
@@ -209,8 +205,7 @@ def normalize(
         status=_opt_str(obj.get("status"), 16),
         priority=_opt_str(obj.get("priority"), 16),
         due=_opt_str(obj.get("due"), 32),
-        summary=_opt_str(obj.get("summary"), 500)
-        or "已生成规范化建议，请确认后保存。",
+        summary=_opt_str(obj.get("summary"), 500) or "已生成规范化建议，请确认后保存。",
     )
     if payload.entity_type == "project":
         if not suggestion.name:
@@ -293,9 +288,7 @@ def _workbench_facts(session: Session, user: User) -> list[str]:
         if p.id not in withheld and not p.archived
     ]
     tasks = [
-        t
-        for t in session.exec(select(Task)).all()
-        if t.project_id not in withheld
+        t for t in session.exec(select(Task)).all() if t.project_id not in withheld
     ]
     open_tasks = [t for t in tasks if t.status != "done"]
     overdue = [t for t in open_tasks if t.due and t.due < today]
