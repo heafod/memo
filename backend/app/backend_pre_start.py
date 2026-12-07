@@ -11,6 +11,8 @@ compose ``prestart`` 一次性服务经 ``scripts/prestart.sh`` 依次执行：
   ``FIRST_SUPERUSER_PASSWORD``）：必须显式提供（环境或仓库根 ``.env``），
   不回落代码内默认值；空值视同缺失（settings ``env_ignore_empty``）；
 - 初始密码须符合 R12 策略（≥10 位且含数字或符号）；
+- ``MYSQL_DATABASE`` 若提供，须非空、≤64 位、仅 ASCII 字母数字下划线且以字母或
+  下划线开头；空值/非法名不静默回退，直接中文报错；
 - 其余必填项（``PROJECT_NAME`` / ``SECRET_KEY`` / ``DATABASE_URL``）缺失或默认
   密钥在非 development 环境被拒，由 settings 构造期报错，这里转为中文原因。
 
@@ -20,6 +22,7 @@ compose ``prestart`` 一次性服务经 ``scripts/prestart.sh`` 依次执行：
 
 import logging
 import os
+import re
 import sys
 import time
 from collections.abc import Mapping
@@ -44,9 +47,33 @@ _REQUIRED_ADMIN_VARS = {
     "FIRST_SUPERUSER_PASSWORD": "管理员初始密码",
 }
 
+DB_NAME_MAX_LENGTH = 64
+_DB_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DB_NAME_RULE = (
+    "库名须为 1–64 位 ASCII 字母、数字或下划线，且以字母或下划线开头"
+    "（未设置时默认 app）"
+)
+
 
 def _missing_admin_message(name: str) -> str:
     return f"缺少环境变量 {name}（{_REQUIRED_ADMIN_VARS[name]}），请在 .env 中填写"
+
+
+def database_name_errors(
+    environ: Mapping[str, str], dotenv: Mapping[str, str | None]
+) -> list[str]:
+    """``MYSQL_DATABASE`` 校验：未提供（未设置）时放行，空值/非法名返回中文原因。"""
+    if "MYSQL_DATABASE" in environ:
+        value: str | None = environ["MYSQL_DATABASE"]
+    else:
+        value = dotenv.get("MYSQL_DATABASE")
+    if value is None:
+        return []
+    if value == "":
+        return [f"环境变量 MYSQL_DATABASE 不能为空：{_DB_NAME_RULE}"]
+    if len(value) > DB_NAME_MAX_LENGTH or not _DB_NAME_PATTERN.fullmatch(value):
+        return [f"环境变量 MYSQL_DATABASE 无效（{value!r}）：{_DB_NAME_RULE}"]
+    return []
 
 
 def missing_admin_vars(
@@ -136,12 +163,13 @@ def main() -> None:
     missing = [
         _missing_admin_message(n) for n in missing_admin_vars(os.environ, dotenv)
     ]
+    db_errors = database_name_errors(os.environ, dotenv)
     try:
         from app.core.config import settings
     except ValidationError as exc:
-        _fail(missing + settings_error_reasons(exc))
+        _fail(missing + db_errors + settings_error_reasons(exc))
         return
-    errors = bootstrap_env_errors(settings)
+    errors = db_errors + bootstrap_env_errors(settings)
     if errors:
         _fail(errors)
     logger.info("prestart：配置校验通过，等待数据库")
