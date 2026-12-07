@@ -10,6 +10,7 @@ import {
   Moon,
   Palette,
   Shield,
+  Sparkles,
   SlidersHorizontal,
   Sun,
   User,
@@ -17,10 +18,11 @@ import {
   UsersRound,
   Keyboard,
 } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
 import { toast } from 'sonner';
+import { ApiError } from '@/lib/api/client';
 import { NotFoundState } from '@/components/app/error-states';
 import { ProjectIcon } from '@/components/app/domain-ui';
 import { useProjectLifecycle } from '@/components/app/project-lifecycle';
@@ -63,7 +65,8 @@ type Sec =
   | 'teams'
   | 'projects'
   | 'permissions'
-  | 'workspace';
+  | 'workspace'
+  | 'assist';
 
 const SET_NAV: { section: 'general' | 'personal' | 'security' | 'workspace'; items: { id: Sec; icon: typeof Palette }[] }[] = [
   {
@@ -94,6 +97,7 @@ const SET_NAV: { section: 'general' | 'personal' | 'security' | 'workspace'; ite
       { id: 'teams', icon: UsersRound },
       { id: 'projects', icon: FolderKanban },
       { id: 'permissions', icon: Shield },
+      { id: 'assist', icon: Sparkles },
     ],
   },
 ];
@@ -215,6 +219,8 @@ function SettingsBody({ sec }: { sec: Sec }) {
       return <PasswordSec />;
     case 'workspace':
       return <WorkspaceSec />;
+    case 'assist':
+      return <AssistSec />;
     case 'members':
       return <LinkSec kind="members" />;
     case 'teams':
@@ -729,6 +735,103 @@ function PermissionsSec() {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function AssistSec() {
+  const { t } = useTranslation();
+  const [endpoint, setEndpoint] = useState('');
+  const [modelId, setModelId] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [masked, setMasked] = useState<string | null>(null);
+  const [configured, setConfigured] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    import('@/lib/assist')
+      .then(({ getAssistModel }) => getAssistModel())
+      .then(cfg => {
+        if (cancelled) return;
+        setConfigured(cfg.configured);
+        setEndpoint(cfg.endpoint_url || '');
+        setModelId(cfg.model_id || '');
+        setMasked(cfg.api_key_masked || null);
+      })
+      .catch(e => {
+        if (!cancelled) toast.error(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const save = () => {
+    setSaving(true);
+    import('@/lib/assist')
+      .then(({ putAssistModel }) =>
+        putAssistModel({
+          endpoint_url: endpoint.trim(),
+          model_id: modelId.trim(),
+          api_key: apiKey.trim() ? apiKey.trim() : undefined,
+        }),
+      )
+      .then(cfg => {
+        setConfigured(cfg.configured);
+        setEndpoint(cfg.endpoint_url || '');
+        setModelId(cfg.model_id || '');
+        setMasked(cfg.api_key_masked || null);
+        setApiKey('');
+        toast.success(t('settings.assist.saved'));
+      })
+      .catch(e => toast.error(e instanceof ApiError && e.detail ? e.detail : e instanceof Error ? e.message : String(e)))
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <div data-settings-assist="">
+      <Heading title={t('settings.assist.heading')} desc={t('settings.assist.desc')} />
+      {loading ? (
+        <p className="text-sm text-muted-foreground">…</p>
+      ) : (
+        <>
+          <p className="mb-4 text-sm text-muted-foreground">
+            {configured ? t('settings.assist.configured') : t('settings.assist.notConfigured')}
+            {masked ? ` · ${t('settings.assist.apiKeyMasked')}: ${masked}` : ''}
+          </p>
+          <div className="flex max-w-lg flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="assist-endpoint">{t('settings.assist.endpoint')}</Label>
+              <Input id="assist-endpoint" value={endpoint} onChange={e => setEndpoint(e.target.value)} placeholder={t('settings.assist.endpointPlaceholder')} />
+              <p className="text-[12px] text-muted-foreground">{t('settings.assist.endpointHint')}</p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="assist-model">{t('settings.assist.modelId')}</Label>
+              <Input id="assist-model" value={modelId} onChange={e => setModelId(e.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="assist-key">{t('settings.assist.apiKey')}</Label>
+              <Input
+                id="assist-key"
+                type="password"
+                autoComplete="off"
+                value={apiKey}
+                onChange={e => setApiKey(e.target.value)}
+                placeholder={configured ? '••••' : ''}
+              />
+              <p className="text-[12px] text-muted-foreground">{t('settings.assist.apiKeyHint')}</p>
+            </div>
+            <Button type="button" disabled={saving || !endpoint.trim() || !modelId.trim()} onClick={save}>
+              {t('settings.assist.save')}
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }

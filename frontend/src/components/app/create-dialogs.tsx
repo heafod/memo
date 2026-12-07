@@ -33,6 +33,7 @@ import { creationSession } from '@/lib/query/creation-session';
 import { useMe } from '@/lib/query/auth';
 import { useVisibleProjects } from '@/lib/query/visibility';
 import { cn } from '@/lib/utils';
+import { AssistToolbar, NormalizeButton } from '@/components/app/assist-ui';
 
 // 新建任务 / 新建项目对话框（映射表「模态框（写操作）」「模态内部 .opt .tmpls」「表单字段 .field .hint .err」「色板单选」「图标选择」行；
 // 原型 overlays/modals.js taskModal / projectModal 与 actions/actions.js newTask / submitTask / submitProject / createProject）。
@@ -255,6 +256,28 @@ function NewTaskDialog({ defaults, onClose }: { defaults: NewTaskDefaults; onClo
               </span>
             ))}
         </form>
+        <AssistToolbar>
+          <NormalizeButton
+            entityType="task"
+            getFields={() => ({
+              title: f.title,
+              desc: f.desc,
+              status: f.status,
+              priority: f.priority,
+              due: f.due,
+            })}
+            apply={s =>
+              setF(prev => ({
+                ...prev,
+                title: s.title ?? prev.title,
+                desc: s.desc ?? prev.desc,
+                status: (s.status as typeof prev.status) || prev.status,
+                priority: (s.priority as typeof prev.priority) || prev.priority,
+                due: s.due === undefined ? prev.due : s.due,
+              }))
+            }
+          />
+        </AssistToolbar>
         <DialogFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             {t('write.cancel')}
@@ -592,6 +615,19 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
             </div>
           </div>
         </form>
+        <AssistToolbar>
+          <NormalizeButton
+            entityType="project"
+            getFields={() => ({ name: f.name, desc: f.desc })}
+            apply={s =>
+              setF(prev => ({
+                ...prev,
+                name: s.name ?? prev.name,
+                desc: s.desc ?? prev.desc,
+              }))
+            }
+          />
+        </AssistToolbar>
         <DialogFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             {t('write.cancel')}

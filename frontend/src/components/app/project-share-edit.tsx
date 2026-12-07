@@ -16,6 +16,7 @@ import { projectMilestones } from '@/lib/domain/timeline';
 import { type Project, useMeId, useMembers, usePreferences, useProjects, useTeams } from '@/lib/query/entities';
 import { type ProjectUpdate, usePatchProject } from '@/lib/query/mutations';
 import { cn } from '@/lib/utils';
+import { AssistToolbar, NormalizeButton } from '@/components/app/assist-ui';
 
 // 项目分享与设置（PR-15b，R25）。交互以原型为准：overlays/modals.js shareModal / projectModal，actions.js A.share / shareAdd / IN.sharePerm /
 // IN.shareAccess / A.editProject / A.submitProject。开始日期与里程碑（原型没有）按规格 r1-1045 第 4a 条。
@@ -561,6 +562,19 @@ function EditProjectForm({ p, onGone, onClose }: { p: Project; onGone: (id: stri
             </div>
           </div>
         </form>
+        <AssistToolbar>
+          <NormalizeButton
+            entityType="project"
+            getFields={() => ({ name: f.name, desc: f.desc })}
+            apply={s =>
+              setF(prev => ({
+                ...prev,
+                name: s.name ?? prev.name,
+                desc: s.desc ?? prev.desc,
+              }))
+            }
+          />
+        </AssistToolbar>
         <DialogFooter>
           <Button type="button" variant="secondary" onClick={onClose}>
             {t('write.cancel')}

@@ -704,6 +704,70 @@ export interface paths {
         patch: operations["files-rename_file"];
         trace?: never;
     };
+    "/api/settings/assist-model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assist Model
+         * @description 读取实例级辅助模型配置；密钥脱敏（IA-AC5）。
+         */
+        get: operations["assist-get_assist_model"];
+        /**
+         * Put Assist Model
+         * @description 配置实例级模型调用端点（方向 A）；密钥不进仓库。
+         */
+        put: operations["assist-put_assist_model"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assist/normalize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Assist Normalize
+         * @description 填写规范化建议（IA-AC2）：仅返回建议，不写库。
+         */
+        post: operations["assist-post_assist_normalize"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/assist/diagnose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Assist Diagnose
+         * @description 项目/任务/工作台诊断（IA-AC3）：只读有据，不写库。
+         */
+        post: operations["assist-post_assist_diagnose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -733,6 +797,101 @@ export interface components {
             at: string;
             /** Extra */
             extra: string;
+        };
+        /**
+         * AssistDiagnoseRequest
+         * @description 诊断请求：只读，不写库（IA-AC3）。
+         */
+        AssistDiagnoseRequest: {
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "project" | "task" | "workbench";
+            /** Project Id */
+            project_id?: string | null;
+            /** Task Id */
+            task_id?: string | null;
+        };
+        /** AssistDiagnoseResponse */
+        AssistDiagnoseResponse: {
+            /** Diagnosis */
+            diagnosis: string;
+            /** Facts */
+            facts?: string[];
+        };
+        /**
+         * AssistModelConfigPublic
+         * @description 读取辅助模型配置（R31）：密钥脱敏，不含明文。
+         */
+        AssistModelConfigPublic: {
+            /** Configured */
+            configured: boolean;
+            /** Endpoint Url */
+            endpoint_url?: string | null;
+            /** Model Id */
+            model_id?: string | null;
+            /** Api Key Masked */
+            api_key_masked?: string | null;
+        };
+        /**
+         * AssistModelConfigUpdate
+         * @description 写入辅助模型配置（R31）。``api_key`` 省略或空串表示保留原密钥。
+         */
+        AssistModelConfigUpdate: {
+            /** Endpoint Url */
+            endpoint_url: string;
+            /** Model Id */
+            model_id: string;
+            /** Api Key */
+            api_key?: string | null;
+        };
+        /**
+         * AssistNormalizeRequest
+         * @description 填写规范化请求：仅建议，不写库（IA-AC2）。
+         */
+        AssistNormalizeRequest: {
+            /**
+             * Entity Type
+             * @enum {string}
+             */
+            entity_type: "project" | "task";
+            /** Name */
+            name?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Desc */
+            desc?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Priority */
+            priority?: string | null;
+            /** Due */
+            due?: string | null;
+        };
+        /** AssistNormalizeResponse */
+        AssistNormalizeResponse: {
+            suggestion: components["schemas"]["AssistNormalizeSuggestion"];
+        };
+        /** AssistNormalizeSuggestion */
+        AssistNormalizeSuggestion: {
+            /** Name */
+            name?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Desc */
+            desc?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Priority */
+            priority?: string | null;
+            /** Due */
+            due?: string | null;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
         };
         /** Body_files-upload_file */
         "Body_files-upload_file": {
@@ -3499,6 +3658,125 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "assist-get_assist_model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistModelConfigPublic"];
+                };
+            };
+        };
+    };
+    "assist-put_assist_model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistModelConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistModelConfigPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "assist-post_assist_normalize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistNormalizeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistNormalizeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "assist-post_assist_diagnose": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistDiagnoseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistDiagnoseResponse"];
                 };
             };
             /** @description Validation Error */

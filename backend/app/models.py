@@ -17,6 +17,7 @@
 - 通知以（事件类型、任务、成员）唯一约束去重：同一事件对同一成员仅 1 条（R2；
   MySQL UNIQUE 对 NULL 与 PostgreSQL NULLS DISTINCT 同口径，允许多条 task_id 为空）。
 - 工作区名称 / URL 存管理员 preferences 的 ``workspace`` 键（单例语义，不新增表）。
+- 产品内辅助模型配置（R31）存 ``assist_model_config`` 单行表：接口地址、模型标识与密钥；密钥不进仓库，读取脱敏。
 - ``user.owner_member_id`` 关联 Owner 成员：管理员账号 ↔ 成员数据实体的唯一连接点（R5）。
 
 枚举取值以注释标注，落库为 varchar，取值校验在 PR-4 的 API schema 层。
@@ -476,6 +477,25 @@ class SavedView(SQLModel, table=True):
     name: str = Field(max_length=120)
     layout: str = Field(max_length=16)  # list/board/table
     filters: list[dict[str, Any]] = Field(sa_column=_json_array_column())
+
+
+class AssistModelConfig(SQLModel, table=True):
+    """实例级产品内辅助模型配置（R31 / 方向 A）：单行表；密钥仅存库、不进仓。"""
+
+    __tablename__ = "assist_model_config"
+
+    id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        primary_key=True,
+        sa_type=UuidChar,
+    )
+    endpoint_url: str = Field(max_length=500)
+    model_id: str = Field(max_length=200)
+    api_key: str = Field(default="", max_length=500)
+    updated_at: datetime = Field(
+        default_factory=get_datetime_utc,
+        sa_type=MemoUTCDateTime,
+    )
 
 
 class Preference(SQLModel, table=True):
