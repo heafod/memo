@@ -16,6 +16,7 @@ dependencies = [
     "sentry-sdk[fastapi]>=2.70.0,<3.0.0",
     "pwdlib[bcrypt]>=0.3.1",
     "itsdangerous>=2.2.0,<3.0.0",
+    "mcp>=1.9.0,<3",
 ]
 
 [dependency-groups]

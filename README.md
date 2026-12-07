@@ -95,6 +95,19 @@ npm run dev        # http://localhost:5173；/api 经 Vite 代理到 backend（�
 
 数据层与 API 客户端约定见 `frontend/docs/query-conventions.md`，原型控件映射见 `frontend/docs/component-mapping.md`，前端验收清单见 `frontend/docs/acceptance-checklist.md`。
 
+## 官方 MCP（R30）
+
+其他 Agent 可通过官方 MCP（stdio）以现有 memo 账号操作本实例。MCP 为附加进程，只调用本实例 HTTP API，不另占 TCP 端口、不直写数据库。
+
+```bash
+# 先按「快速开始」或 compose 启动本实例 API，再在 backend/ 启动 MCP：
+cd backend
+export MEMO_MCP_API_BASE=http://127.0.0.1:8000
+uv run python -m app.mcp
+```
+
+工具清单、客户端配置与边界见 [docs/mcp.md](docs/mcp.md)。
+
 ## 一键部署（docker compose）
 
 后端 FastAPI + MySQL 8.0 与前端静态服务（nginx）由仓库根 `compose.yml` 编排（R14）。需要 Docker（含 compose v2 插件）。干净环境三步：
