@@ -4,9 +4,11 @@
 
 - ``seed-legacy``：在控制面尚未建立时补充存量用户、公开项目与私有项目；
 - ``dump``：迁移前按 ``app.visibility`` 口径导出每个用户的可见项目 ID；
-- ``verify``：迁移后用同一账号登录，比对 ``/api/projects`` 与 ``/api/snapshot``；
+- ``verify``：迁移后用同一账号登录，比对 ``/api/projects`` 与 ``/api/snapshot``，
+  可选 ``--after-out`` 输出迁移后的完整可见项目 ID 清单；
 - ``seed-second``：登记第二个租户库并写入一个项目，用于跨租户抽查；
-- ``spot``：用默认租户账号请求第二租户项目，断言 404 与「不存在」一致。
+- ``spot``：用默认租户账号请求第二租户项目，与随机不存在 UUID 逐字比对
+  状态码/响应体，可选 ``--out`` 输出请求与响应全文。
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -103,12 +106,12 @@ def dump(out: Path) -> dict[str, list[str]]:
     return data
 
 
-def _request(
+def _request_detail(
     opener: urllib.request.OpenerDirector,
     method: str,
     url: str,
     payload: dict[str, Any] | None = None,
-) -> tuple[int, Any]:
+) -> tuple[int, Any, str]:
     data = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(
         url,
@@ -118,11 +121,25 @@ def _request(
     )
     try:
         with opener.open(request) as response:
-            body = response.read()
-            return response.status, json.loads(body) if body else None
+            raw = response.read()
+            return (
+                response.status,
+                json.loads(raw) if raw else None,
+                raw.decode("utf-8"),
+            )
     except urllib.error.HTTPError as exc:
-        body = exc.read()
-        return exc.code, json.loads(body) if body else None
+        raw = exc.read()
+        return exc.code, json.loads(raw) if raw else None, raw.decode("utf-8")
+
+
+def _request(
+    opener: urllib.request.OpenerDirector,
+    method: str,
+    url: str,
+    payload: dict[str, Any] | None = None,
+) -> tuple[int, Any]:
+    status, body, _ = _request_detail(opener, method, url, payload)
+    return status, body
 
 
 def _login(
@@ -151,17 +168,20 @@ def _channel_ids(rows: list[dict[str, Any]]) -> list[str]:
     return sorted(row["id"] for row in rows if "status" in row)
 
 
-def verify(expected_path: Path, base_url: str) -> int:
+def verify(expected_path: Path, base_url: str, after_out: Path | None = None) -> int:
     expected = json.loads(expected_path.read_text())
     failures = 0
+    observed: dict[str, list[str]] = {}
     for username, ids in expected.items():
         opener = _login(base_url, username, _password_for(username))
         status, rows = _request(opener, "GET", f"{base_url}/api/projects")
         if status != 200:
+            observed[username] = []
             logger.error("%s /api/projects -> %s", username, status)
             failures += 1
             continue
         api_ids = _channel_ids(rows)
+        observed[username] = api_ids
         snap_status, snapshot = _request(opener, "GET", f"{base_url}/api/snapshot")
         snapshot_ids = _channel_ids(snapshot["projects"]) if snap_status == 200 else []
         same = api_ids == sorted(ids) and snapshot_ids == api_ids
@@ -177,6 +197,9 @@ def verify(expected_path: Path, base_url: str) -> int:
             logger.error("expected=%s", sorted(ids))
             logger.error("api=%s", api_ids)
             failures += 1
+    if after_out is not None:
+        after_out.write_text(json.dumps(observed, indent=2, sort_keys=True) + "\n")
+        logger.info("wrote after list to %s", after_out)
     return failures
 
 
@@ -243,31 +266,64 @@ def seed_second() -> str:
     return project_id
 
 
-def spot(base_url: str, project_id: str) -> int:
+def spot(base_url: str, project_id: str, out: Path | None = None) -> int:
     opener = _login(
         base_url, settings.FIRST_SUPERUSER, os.environ["FIRST_SUPERUSER_PASSWORD"]
     )
-    status, body = _request(
-        opener, "PATCH", f"{base_url}/api/projects/{project_id}", {"name": "stolen"}
+    payload = {"name": "stolen"}
+    cross_path = f"/api/projects/{project_id}"
+    cross_status, cross_body, cross_raw = _request_detail(
+        opener, "PATCH", f"{base_url}{cross_path}", payload
     )
-    missing_status, missing_body = _request(
-        opener,
-        "PATCH",
-        f"{base_url}/api/projects/00000000-0000-0000-0000-000000000000",
-        {"name": "stolen"},
+    missing_id = str(uuid.uuid4())
+    missing_path = f"/api/projects/{missing_id}"
+    missing_status, missing_body, missing_raw = _request_detail(
+        opener, "PATCH", f"{base_url}{missing_path}", payload
     )
     _, rows = _request(opener, "GET", f"{base_url}/api/projects")
     absent = all(row["id"] != project_id for row in rows)
-    same = (status, body) == (missing_status, missing_body)
+    same_response = cross_status == missing_status and cross_raw == missing_raw
+    record = {
+        "base_url": base_url,
+        "cross_tenant": {
+            "project_id": project_id,
+            "request": {
+                "method": "PATCH",
+                "path": cross_path,
+                "body": payload,
+            },
+            "status": cross_status,
+            "body": cross_body,
+            "body_raw": cross_raw,
+        },
+        "random_missing": {
+            "project_id": missing_id,
+            "request": {
+                "method": "PATCH",
+                "path": missing_path,
+                "body": payload,
+            },
+            "status": missing_status,
+            "body": missing_body,
+            "body_raw": missing_raw,
+        },
+        "absent_from_projects_list": absent,
+        "same_status": cross_status == missing_status,
+        "same_body_raw": cross_raw == missing_raw,
+        "same_response": same_response,
+    }
+    if out is not None:
+        out.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        logger.info("wrote spot evidence to %s", out)
     logger.info(
         "%s cross-tenant project=%s status=%s absent_from_list=%s same_as_missing=%s",
-        "PASS" if status == 404 and absent and same else "FAIL",
+        "PASS" if cross_status == 404 and absent and same_response else "FAIL",
         project_id,
-        status,
+        cross_status,
         absent,
-        same,
+        same_response,
     )
-    return 0 if status == 404 and absent and same else 1
+    return 0 if cross_status == 404 and absent and same_response else 1
 
 
 def main() -> int:
@@ -282,11 +338,13 @@ def main() -> int:
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("--file", type=Path, required=True)
     verify_parser.add_argument("--base-url", required=True)
+    verify_parser.add_argument("--after-out", type=Path)
     second_parser = sub.add_parser("seed-second")
     second_parser.add_argument("--out", type=Path, required=True)
     spot_parser = sub.add_parser("spot")
     spot_parser.add_argument("--base-url", required=True)
     spot_parser.add_argument("--project-id", required=True)
+    spot_parser.add_argument("--out", type=Path)
     args = parser.parse_args()
 
     if args.command == "seed-legacy":
@@ -296,12 +354,12 @@ def main() -> int:
         dump(args.out)
         return 0
     if args.command == "verify":
-        return verify(args.file, args.base_url)
+        return verify(args.file, args.base_url, args.after_out)
     if args.command == "seed-second":
         project_id = seed_second()
         args.out.write_text(project_id)
         return 0
-    return spot(args.base_url, args.project_id)
+    return spot(args.base_url, args.project_id, args.out)
 
 
 if __name__ == "__main__":
