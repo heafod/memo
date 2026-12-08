@@ -104,9 +104,26 @@ def zh_message(error: dict[str, Any]) -> str:
     return FALLBACK_MSG if _ASCII_WORD.search(message) else message
 
 
+# 密码字段的校验错误不回显原值，也不暴露 ctx/url（login500 AC-L4）。
+_SENSITIVE_FIELDS = frozenset({"password", "old_password", "new_password"})
+
+
+def error_detail(error: dict[str, Any]) -> dict[str, Any]:
+    loc = list(error.get("loc", ()))
+    message = zh_message(error)
+    if loc and str(loc[-1]) in _SENSITIVE_FIELDS:
+        return {
+            "type": error.get("type"),
+            "loc": loc,
+            "msg": message,
+            "input": "[REDACTED]",
+        }
+    return {**error, "msg": message}
+
+
 async def request_validation_exception_handler(
     _request: Request, exc: Exception
 ) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
-    errors = [{**error, "msg": zh_message(error)} for error in exc.errors()]
+    errors = [error_detail(error) for error in exc.errors()]
     return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})

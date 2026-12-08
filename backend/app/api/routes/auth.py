@@ -7,6 +7,9 @@
 - 改密：更新控制库哈希并递增 ``sv``，旧 Cookie 立即失效。
 """
 
+import logging
+import re
+import time
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -18,17 +21,20 @@ from app.api.deps import ControlSessionDep, CurrentContext
 from app.control import crud as control_crud
 from app.control.models import PlatformUser, TenantMembership
 from app.core.security import (
+    PASSWORD_TOO_LONG_MESSAGE,
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
     SessionData,
     check_password_policy,
     create_session_token,
+    password_too_long,
     read_session_token,
     verify_password,
 )
 from app.models import User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
 
 PASSWORD_POLICY_MESSAGE = "密码至少 10 位且须含数字或符号"
 
@@ -45,6 +51,8 @@ class ChangePasswordIn(BaseModel):
     @field_validator("new_password")
     @classmethod
     def _policy(cls, value: str) -> str:
+        if password_too_long(value):
+            raise ValueError(PASSWORD_TOO_LONG_MESSAGE)
         if not check_password_policy(value):
             raise ValueError(PASSWORD_POLICY_MESSAGE)
         return value
@@ -150,17 +158,58 @@ def _platform_user_for_payload(session: Session, payload: SessionData) -> Platfo
     return user
 
 
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+def _safe_request_id(request: Request) -> str:
+    """只接受 ``^[A-Za-z0-9-]{1,64}$`` 的客户端 X-Request-ID，否则回退服务端生成。
+
+    客户端头直接入日志会把 ``user_id=`` 之类的片段注进日志行，绕过 AC-L6 的
+    key 白名单，因此不合规一律丢弃并改用服务端 request_id。
+    """
+    candidate = request.headers.get("X-Request-ID", "")
+    if _REQUEST_ID_PATTERN.fullmatch(candidate):
+        return candidate
+    return uuid.uuid4().hex
+
+
+def _log_auth_failed(request: Request, started: float) -> None:
+    """登录失败审计日志：只记录白名单字段，不落任何凭据（AC-L6）。"""
+    request_id = _safe_request_id(request)
+    duration_ms = max(0, int((time.perf_counter() - started) * 1000))
+    logger.warning(
+        "event=auth_failed request_id=%s status_code=%d duration_ms=%d "
+        "method=%s path=%s",
+        request_id,
+        status.HTTP_400_BAD_REQUEST,
+        duration_ms,
+        request.method,
+        request.url.path,
+        extra={
+            "request_id": request_id,
+            "event": "auth_failed",
+            "status_code": status.HTTP_400_BAD_REQUEST,
+            "duration_ms": duration_ms,
+            "method": request.method,
+            "path": request.url.path,
+        },
+    )
+
+
 @router.post("/login", response_model=UserPublic | TenantSelection)
 def login(
     payload: LoginIn,
     session: ControlSessionDep,
     response: Response,
+    request: Request,
 ) -> UserPublic | TenantSelection:
     """登录（R12/D3）：控制库校验；多租户先返回租户列表。"""
+    started = time.perf_counter()
     platform_user = control_crud.authenticate(
         session, payload.username, payload.password
     )
     if platform_user is None:
+        _log_auth_failed(request, started)
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="用户名或密码错误"
         )
