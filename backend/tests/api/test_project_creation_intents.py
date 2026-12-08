@@ -496,20 +496,16 @@ def test_http_contract_and_unauthenticated_no_writes(owner: User, authed_client)
 
 @pytest.fixture
 def other_account():
-    from app import crud
+    from tests.multitenant import create_account, delete_account
 
     username = f"batch-a-{uuid.uuid4().hex}@example.com"
-    with Session(engine) as session:
-        user = crud.create_user(session, username, "isolated-test-account-1")
-        user_id = user.id
+    user_id = create_account(
+        username=username, password="isolated-test-account-1", role="Member"
+    )
     try:
         yield username
     finally:
-        with Session(engine) as session:
-            user = session.get(User, user_id)
-            if user is not None:
-                session.delete(user)
-                session.commit()
+        delete_account(user_id)
 
 
 def test_http_other_account_cannot_distinguish_foreign_identifiers(

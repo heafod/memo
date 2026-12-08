@@ -28,7 +28,6 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.core.db import engine
-from app.core.security import get_password_hash
 from app.main import app
 from app.models import Project, Task, User
 from tests.api.test_snapshot_visibility import (
@@ -55,6 +54,9 @@ def _task_ids(client: TestClient) -> set[str]:
 @pytest.fixture
 def second(authed_client: TestClient) -> Generator[tuple[TestClient, str]]:
     """第二个账号 B：关联一名未绑定账号的成员，独立 Cookie jar。"""
+    from app.models import Member
+    from tests.multitenant import create_account, delete_account
+
     snap = _snap(authed_client)
     me = str(_owner_member_id(snap))
     with Session(engine) as session:
@@ -63,29 +65,37 @@ def second(authed_client: TestClient) -> Generator[tuple[TestClient, str]]:
             for u in session.exec(select(User)).all()
             if u.owner_member_id is not None
         }
-        member_b = next(
-            m["id"] for m in snap["members"] if m["id"] != me and m["id"] not in bound
+        candidates = session.exec(select(Member)).all()
+        member = next(
+            m
+            for m in candidates
+            if str(m.id) != me
+            and str(m.id) not in bound
+            and m.role in {"Owner", "Admin"}
+            and m.status == "active"
         )
-        user = User(
-            username=f"pr15b-{uuid.uuid4().hex[:8]}@example.com",
-            hashed_password=get_password_hash(B_PASSWORD),
-            owner_member_id=uuid.UUID(member_b),
-        )
-        session.add(user)
-        session.commit()
-        session.refresh(user)
-        user_id, username = user.id, user.username
-    with TestClient(app) as c:
-        resp = c.post(
-            "/api/auth/login", json={"username": username, "password": B_PASSWORD}
-        )
-        assert resp.status_code == 200, resp.text
-        yield c, member_b
+        member_b = str(member.id)
+        role = member.role
+    user_id = create_account(
+        username=f"pr15b-{uuid.uuid4().hex[:8]}@example.com",
+        password=B_PASSWORD,
+        member_id=uuid.UUID(member_b),
+        role=role,
+    )
     with Session(engine) as session:
         row = session.get(User, user_id)
-        if row is not None:
-            session.delete(row)
-            session.commit()
+        assert row is not None
+        username = row.username
+    try:
+        with TestClient(app) as c:
+            resp = c.post(
+                "/api/auth/login",
+                json={"username": username, "password": B_PASSWORD},
+            )
+            assert resp.status_code == 200, resp.text
+            yield c, member_b
+    finally:
+        delete_account(user_id)
 
 
 def _create(client: TestClient, **extra: Any) -> dict[str, Any]:

@@ -39,5 +39,6 @@ export default {
   skipToContent: '跳到正文',
   toggleSidebar: '展开或折叠侧边栏',
   account: '账户菜单',
+  switchTenant: '切换租户',
   signOut: '退出登录',
 } as const;

@@ -7,8 +7,7 @@
 - Cookie 属性（R12）：HttpOnly、SameSite=Lax 断言；
 - 错误 detail 中文（R8）：登录失败 / 未认证 / 旧密码错误等错误路径；
 - 改密三态（R12）：旧密码错 400；改密后旧密码登录 400（认证失败）/ 新密码登录 200；
-  新密码不符策略 422；改密用例结束恢复原密码（不改服务端会话失效语义——
-  旧 Cookie 过期前仍有效，plan 已接受残留风险）；
+  新密码不符策略 422；改密即时失效旧 Cookie，用例结束恢复原密码与会话版本；
 - 登出（R12）：清除会话 Cookie（Max-Age=0）。
 """
 
@@ -17,9 +16,11 @@ from collections.abc import Generator
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app import crud
+from app.control.db import control_engine
+from app.control.models import PlatformUser
 from app.core.config import settings
 from app.core.db import engine
 from app.core.security import SESSION_COOKIE_NAME
@@ -43,18 +44,44 @@ def _login(client: TestClient, password: str = ORIGINAL_PASSWORD) -> None:
     assert resp.status_code == 200, resp.text
 
 
-def _reset_password_in_db(password: str = ORIGINAL_PASSWORD) -> None:
+def _session_version() -> int:
+    with Session(control_engine) as session:
+        platform_user = session.exec(
+            select(PlatformUser).where(
+                PlatformUser.username == settings.FIRST_SUPERUSER
+            )
+        ).one()
+        return platform_user.session_version
+
+
+def _reset_password_in_db(
+    password: str = ORIGINAL_PASSWORD, *, session_version: int | None = None
+) -> None:
     """测试库直接重置管理员密码（绕过 API 策略 422）。
 
     动机：``.env`` 的 ``FIRST_SUPERUSER_PASSWORD=changethis`` 不符新密码策略
     （≥10 位含数字或符号），改密端点拒绝把它作为新密码写回；但测试库初始密码
     就是它，改密用例结束必须复位，否则后续用例 ``_login(changethis)`` 全挂。
     测试设施走 crud 层直接落哈希，不受 API 策略约束（生产路径仍由 API 拦截）。
+
+    改密会递增控制库 ``session_version`` 并立即使旧 Cookie 失效（AC-11/14）；
+    会话级 ``authed_client`` 的 Cookie 早于本用例签发，故复位时一并恢复版本，
+    避免跨用例 401 级联。
     """
     with Session(engine) as session:
         user = crud.get_user_by_username(session, settings.FIRST_SUPERUSER)
         assert user is not None
         crud.update_password(session, user, password)
+    if session_version is not None:
+        with Session(control_engine) as control:
+            platform_user = control.exec(
+                select(PlatformUser).where(
+                    PlatformUser.username == settings.FIRST_SUPERUSER
+                )
+            ).one()
+            platform_user.session_version = session_version
+            control.add(platform_user)
+            control.commit()
 
 
 # ---------- 认证例外（R12） ----------
@@ -199,6 +226,7 @@ def test_password_policy_detail_is_chinese(auth_client: TestClient) -> None:  # 
 
 def test_change_password_flow(auth_client: TestClient) -> None:  # R12
     new_password = "brand-new-password-1"
+    original_version = _session_version()
     _login(auth_client)
 
     # 改密 200
@@ -228,7 +256,7 @@ def test_change_password_flow(auth_client: TestClient) -> None:  # R12
     finally:
         # 恢复测试库密码为 .env 原值（changethis 不符新策略，API 改密会 422，
         # 故走 crud 层直接落哈希；生产改密路径仍由 API 策略拦截）
-        _reset_password_in_db(ORIGINAL_PASSWORD)
+        _reset_password_in_db(ORIGINAL_PASSWORD, session_version=original_version)
 
 
 def test_change_password_wrong_old_password_returns_400(

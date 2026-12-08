@@ -212,7 +212,11 @@ def test_diagnose_read_only(
         },
     )
     snap = authed_client.get("/api/snapshot").json()
-    project = next(p for p in snap["projects"] if not p.get("archived"))
+    # 隐藏项目只下发裁剪行（无 status 字段），诊断会按不可见返回 404，
+    # 这里必须挑完整可见且未归档的项目。
+    project = next(
+        p for p in snap["projects"] if "status" in p and not p.get("archived")
+    )
     before_t = _count_tasks()
     before_p = _count_projects()
     resp = authed_client.post(

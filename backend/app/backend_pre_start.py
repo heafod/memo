@@ -29,6 +29,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
+from sqlalchemy import Engine
 
 if TYPE_CHECKING:
     from app.core.config import Settings
@@ -134,16 +135,23 @@ def _fail(reasons: list[str]) -> None:
 
 
 def wait_for_db(
-    attempts: int = DB_WAIT_ATTEMPTS, interval: float = DB_WAIT_INTERVAL_SECONDS
+    attempts: int = DB_WAIT_ATTEMPTS,
+    interval: float = DB_WAIT_INTERVAL_SECONDS,
+    db_engine: Engine | None = None,
 ) -> None:
-    """等待数据库可连接（SELECT 1），超时非零退出。"""
+    """等待数据库可连接（SELECT 1），超时非零退出。
+
+    ``db_engine`` 缺省为全局业务库 engine（prestart/tenant #1）；显式传入可
+    复用同一检查逻辑等待其他租户库，不依赖隐式全局连接。
+    """
     from sqlalchemy import text
 
     from app.core.db import engine
 
+    target = db_engine or engine
     for attempt in range(1, attempts + 1):
         try:
-            with engine.connect() as conn:
+            with target.connect() as conn:
                 conn.execute(text("SELECT 1"))
             logger.info("数据库已就绪（第 %d 次尝试）", attempt)
             return

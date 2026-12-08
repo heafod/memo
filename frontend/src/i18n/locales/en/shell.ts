@@ -39,5 +39,6 @@ export default {
   skipToContent: 'Skip to content',
   toggleSidebar: 'Expand or collapse sidebar',
   account: 'Account menu',
+  switchTenant: 'Switch tenant',
   signOut: 'Sign out',
 } as const;

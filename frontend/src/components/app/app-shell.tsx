@@ -1,6 +1,7 @@
 import {
   Activity,
   Bell,
+  Building2,
   CalendarDays,
   ChartGantt,
   ChevronDown,
@@ -66,7 +67,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { daysFromToday } from '@/lib/domain/dates';
 import { canSee } from '@/lib/domain/tasks';
-import { useLogout } from '@/lib/query/auth';
+import { useLogout, useMe, useSwitchTenant, useTenants } from '@/lib/query/auth';
 import { useMeId, useMembers, useNotifs, usePreferences, useProjects, useSnapshotLoader } from '@/lib/query/entities';
 import { useIsHiddenProject, useListedProjects, useVisibleTasks } from '@/lib/query/visibility';
 
@@ -162,6 +163,9 @@ function AppSidebar() {
   const isHidden = useIsHiddenProject();
   const prefs = usePreferences();
   const logout = useLogout();
+  const tenants = useTenants();
+  const switchTenant = useSwitchTenant();
+  const currentTenantId = useMe().data?.tenant_id;
   const projectMatch = useMatch('/projects/:projectId/*');
   const currentProject = projectMatch?.params.projectId;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -339,6 +343,19 @@ function AppSidebar() {
                 </SidebarMenuButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start" className="w-56">
+                {tenants.data && tenants.data.length > 1 && (
+                  <>
+                    <DropdownMenuLabel>{t('shell.switchTenant')}</DropdownMenuLabel>
+                    {tenants.data
+                      .filter(tenant => tenant.id !== currentTenantId)
+                      .map(tenant => (
+                        <DropdownMenuItem key={tenant.id} onSelect={() => switchTenant.mutate(tenant.id)} disabled={switchTenant.isPending}>
+                          <Building2 />
+                          {tenant.name}
+                        </DropdownMenuItem>
+                      ))}
+                  </>
+                )}
                 <DropdownMenuItem onSelect={() => logout.mutate()} disabled={logout.isPending}>
                   <LogOut />
                   {t('shell.signOut')}

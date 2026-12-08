@@ -4,6 +4,7 @@ import type { components } from '@/lib/api/schema';
 import { canSee, isFullProject } from '@/lib/domain/tasks';
 import { authKeys, type CurrentUser, useMe } from './auth';
 import { queryClient } from './client';
+import { ENTITY_KEYS, type EntityKey, tenantKey } from './session';
 
 // 快照与实体 key（docs/query-conventions.md「实体 key」）：登录后只拉一次 GET /api/snapshot，
 // 用 setQueryData 拆分写入各实体 key；视图只订阅实体 key，不直接订阅快照。
@@ -27,23 +28,15 @@ export type Notif = Schemas['NotifPublic'];
 export type Event = Schemas['EventPublic'];
 export type SavedView = Schemas['SavedViewPublic'];
 
-const ENTITY_KEYS = [
-  'members',
-  'teams',
-  'projects',
-  'tasks',
-  'subtasks',
-  'comments',
-  'activity',
-  'notifs',
-  'files',
-  'events',
-  'savedViews',
-  'preferences',
-] as const;
-type EntityKey = (typeof ENTITY_KEYS)[number];
+/** 当前租户 id（实体 key 的作用域）；me 尚未写入时为 'none'，此时外壳只渲染加载态。 */
+export function currentTenantId(): string {
+  return queryClient.getQueryData<CurrentUser | null>(authKeys.me)?.tenant_id ?? 'none';
+}
 
-export const snapshotKey = ['snapshot'] as const;
+/** 当前租户的实体 key，供 mutation 的乐观读写使用。 */
+export const entityKey = <K extends EntityKey>(key: K) => tenantKey(key, currentTenantId());
+
+export const snapshotKey = (tenantId: string) => ['snapshot', tenantId] as const;
 
 async function fetchSnapshot(): Promise<Snapshot> {
   const { data, error, response } = await api.GET('/api/snapshot');
@@ -51,8 +44,8 @@ async function fetchSnapshot(): Promise<Snapshot> {
   return data;
 }
 
-/** 拉快照并拆分写回全部实体 key（首次加载与「重拉快照」共用，保证一致）。 */
-async function loadSnapshot(): Promise<Snapshot> {
+/** 拉快照并拆分写回当前租户的全部实体 key（首次加载与「重拉快照」共用，保证一致）。 */
+async function loadSnapshot(tenantId: string): Promise<Snapshot> {
   const snap = await fetchSnapshot();
   // notifs：快照含全员；列表端点与 PATCH 仅当前用户。写入实体 key 时按 me 过滤，与 GET /api/notifs 对齐（R2）。
   const me = queryClient.getQueryData<CurrentUser | null>(authKeys.me);
@@ -60,25 +53,29 @@ async function loadSnapshot(): Promise<Snapshot> {
   for (const key of ENTITY_KEYS) {
     if (key === 'notifs' && meId) {
       queryClient.setQueryData(
-        [key],
+        tenantKey(key, tenantId),
         snap.notifs.filter(n => n.member_id === meId),
       );
     } else {
-      queryClient.setQueryData([key], snap[key]);
+      queryClient.setQueryData(tenantKey(key, tenantId), snap[key]);
     }
   }
   return snap;
 }
 
-export const snapshotQueryOptions = queryOptions({
-  queryKey: snapshotKey,
-  queryFn: loadSnapshot,
-  staleTime: Infinity,
-  retry: false,
-});
+const snapshotQueryOptions = (tenantId: string) =>
+  queryOptions({
+    queryKey: snapshotKey(tenantId),
+    queryFn: () => loadSnapshot(tenantId),
+    staleTime: Infinity,
+    retry: false,
+  });
 
-/** 应用外壳用：快照加载状态（成功后各实体 key 已就绪）。 */
-export const useSnapshotLoader = () => useQuery(snapshotQueryOptions);
+/** 应用外壳用：按当前租户 tid 拉快照（成功后各实体 key 已就绪）。 */
+export const useSnapshotLoader = () => {
+  const tenantId = useMe().data?.tenant_id;
+  return useQuery({ ...snapshotQueryOptions(tenantId ?? 'none'), enabled: Boolean(tenantId) });
+};
 
 // 实体 key 被 invalidate 时的重拉来源（有独立列表端点的只拉该端点，其余重拉快照）。9c 起由 mutations.ts 的 meta.invalidates 触发。
 async function list<T>(p: Promise<{ data?: T; error?: unknown; response: Response }>): Promise<T> {
@@ -94,15 +91,19 @@ const LIST_ENDPOINTS: { [K in EntityKey]?: () => Promise<Snapshot[K]> } = {
   comments: () => list(api.GET('/api/comments')),
   notifs: () => list(api.GET('/api/notifs')),
 };
-async function refetchEntity<K extends EntityKey>(key: K): Promise<Snapshot[K]> {
+async function refetchEntity<K extends EntityKey>(key: K, tenantId: string): Promise<Snapshot[K]> {
   const fetchList = LIST_ENDPOINTS[key];
-  return fetchList ? fetchList() : (await loadSnapshot())[key];
+  return fetchList ? fetchList() : (await loadSnapshot(tenantId))[key];
 }
 
-const entityQuery = <K extends EntityKey>(key: K) => queryOptions({ queryKey: [key] as const, queryFn: () => refetchEntity(key), staleTime: Infinity });
+const entityQuery = <K extends EntityKey>(key: K, tenantId: string) =>
+  queryOptions({ queryKey: tenantKey(key, tenantId), queryFn: () => refetchEntity(key, tenantId), staleTime: Infinity });
 
-/** 实体订阅：外壳在快照就绪后才渲染页面，故此处数据必然已在缓存中。 */
-const useEntity = <K extends EntityKey>(key: K): Snapshot[K] => useSuspenseQuery(entityQuery(key)).data;
+/** 实体订阅：外壳在快照就绪后才渲染页面，故此处数据必然已在当前租户的缓存中。 */
+function useEntity<K extends EntityKey>(key: K): Snapshot[K] {
+  const tenantId = useMe().data?.tenant_id ?? 'none';
+  return useSuspenseQuery(entityQuery(key, tenantId)).data;
+}
 
 export const useMembers = () => useEntity('members');
 export const useTeams = () => useEntity('teams');

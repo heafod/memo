@@ -34,13 +34,63 @@
           "auth"
         ],
         "summary": "Login",
-        "description": "登录（R12）：核验通过即签发签名会话 Cookie；失败 detail 中文（R8）。",
+        "description": "登录（R12/D3）：控制库校验；多租户先返回租户列表。",
         "operationId": "auth-login",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/LoginIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/UserPublic"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TenantSelection"
+                    }
+                  ],
+                  "title": "Response Auth-Login"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/switch-tenant": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Switch Tenant",
+        "description": "切换租户（D3）：只接受当前账号的 active membership；不回落默认租户。",
+        "operationId": "auth-switch_tenant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchTenantIn"
               }
             }
           },
@@ -63,6 +113,32 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/tenants": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "List Tenants",
+        "description": "当前账号可切换的 active 租户列表（选租户页与切换菜单共用）。",
+        "operationId": "auth-list_tenants",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TenantChoice"
+                  },
+                  "type": "array",
+                  "title": "Response Auth-List Tenants"
                 }
               }
             }
@@ -102,7 +178,7 @@
           "auth"
         ],
         "summary": "Read Me",
-        "description": "当前登录用户（R12 认证例外断言的受保护哨兵端点）。",
+        "description": "当前登录用户与租户（R12 认证例外断言的受保护哨兵端点）。",
         "operationId": "auth-read_me",
         "responses": {
           "200": {
@@ -124,7 +200,7 @@
           "auth"
         ],
         "summary": "Change Password",
-        "description": "改密（R12）：旧密码错误 400；新密码不符策略 422（schema 层）。",
+        "description": "改密（R12）：控制库校验旧密码；递增 sv 使旧 Cookie 立即失效。",
         "operationId": "auth-change_password",
         "requestBody": {
           "content": {
@@ -260,7 +336,6 @@
           "projects"
         ],
         "summary": "Reorder Projects",
-        "description": "侧栏上移 / 下移：一次请求、一个事务写 order（PR-19 P19-AC3 / R23）。\n\n``ids`` 必须恰好是当前可访问、未归档、未完成项目的一个排列；成功 204。\n先锁表再算集合，避免与新建 / 归档并发导致半更新。",
         "operationId": "projects-reorder_projects",
         "requestBody": {
           "content": {
@@ -392,7 +467,6 @@
           "projects"
         ],
         "summary": "Duplicate Project",
-        "description": "复制项目（PR-18 AC28 / R28）：名加「 copy」，status=planning，milestones=[]，\nprivate 继承，members=[我, lead]，key 由 makeKey 生成；任务全复制且 status=todo，\n保留原 fav/created；一次事务（1 created project + 每任务 1 created）。",
         "operationId": "projects-duplicate_project",
         "parameters": [
           {
@@ -5043,6 +5117,20 @@
         "title": "SubtaskUpdate",
         "description": "改子任务（R27）：done / title / assignee_id / due / note；assignee_id、due 可写 null 清除。"
       },
+      "SwitchTenantIn": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id"
+        ],
+        "title": "SwitchTenantIn"
+      },
       "TaskCreate": {
         "properties": {
           "project_id": {
@@ -5660,6 +5748,56 @@
         "type": "object",
         "title": "TeamUpdate"
       },
+      "TenantChoice": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "role"
+        ],
+        "title": "TenantChoice"
+      },
+      "TenantSelection": {
+        "properties": {
+          "requires_tenant_selection": {
+            "type": "boolean",
+            "title": "Requires Tenant Selection",
+            "default": true
+          },
+          "tenants": {
+            "items": {
+              "$ref": "#/components/schemas/TenantChoice"
+            },
+            "type": "array",
+            "title": "Tenants"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenants"
+        ],
+        "title": "TenantSelection"
+      },
       "UserPublic": {
         "properties": {
           "id": {
@@ -5682,6 +5820,51 @@
               }
             ],
             "title": "Owner Member Id"
+          },
+          "tenant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Id"
+          },
+          "tenant_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Slug"
+          },
+          "tenant_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenant Name"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
           }
         },
         "type": "object",

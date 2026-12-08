@@ -54,6 +54,18 @@ def _call(
         raise ToolError(exc.message) from exc
 
 
+def _public_user(data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": data.get("id"),
+        "username": data.get("username"),
+        "owner_member_id": data.get("owner_member_id"),
+        "tenant_id": data.get("tenant_id"),
+        "tenant_slug": data.get("tenant_slug"),
+        "tenant_name": data.get("tenant_name"),
+        "role": data.get("role"),
+    }
+
+
 @mcp.tool(name="memo_auth_login")
 def memo_auth_login(username: str, password: str) -> dict[str, Any]:
     """登录并建立进程内会话（对标 POST /api/auth/login）。不返回会话材料。"""
@@ -71,22 +83,13 @@ def memo_auth_login(username: str, password: str) -> dict[str, Any]:
         raise ToolError(exc.message) from exc
     if not session.has_session():
         raise ToolError("登录失败：未建立会话")
-    return {
-        "id": data.get("id"),
-        "username": data.get("username"),
-        "owner_member_id": data.get("owner_member_id"),
-    }
+    return _public_user(data)
 
 
 @mcp.tool(name="memo_auth_me")
 def memo_auth_me() -> dict[str, Any]:
     """查询当前登录用户（对标 GET /api/auth/users/me）。"""
-    data = _call("GET", "/api/auth/users/me")
-    return {
-        "id": data.get("id"),
-        "username": data.get("username"),
-        "owner_member_id": data.get("owner_member_id"),
-    }
+    return _public_user(_call("GET", "/api/auth/users/me"))
 
 
 @mcp.tool(name="memo_get_snapshot")

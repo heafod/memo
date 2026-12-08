@@ -11,6 +11,7 @@ import {
   type ProjectRow,
   type Subtask,
   type Task,
+  entityKey,
   useActivity,
   useComments,
   useFiles,
@@ -116,7 +117,7 @@ export class HiddenProjectError extends Error {
 
 /** 写入前校验目标项目可见（与读取侧同一 canSee 规则，取当前缓存的项目与登录成员）。 */
 export function assertVisibleProject(projectId: string): void {
-  const projects = queryClient.getQueryData<ProjectRow[]>(['projects']) ?? [];
+  const projects = queryClient.getQueryData<ProjectRow[]>(entityKey('projects')) ?? [];
   const meId = queryClient.getQueryData<CurrentUser | null>(authKeys.me)?.owner_member_id ?? null;
   const p = projects.find(x => x.id === projectId);
   if (!p || !canSee(p, meId)) throw new HiddenProjectError();
@@ -124,7 +125,7 @@ export function assertVisibleProject(projectId: string): void {
 
 /** 任务所属项目 id（缓存中找不到视为不可写）。 */
 export function taskProject(taskId: string): string {
-  const t = (queryClient.getQueryData<Task[]>(['tasks']) ?? []).find(x => x.id === taskId);
+  const t = (queryClient.getQueryData<Task[]>(entityKey('tasks')) ?? []).find(x => x.id === taskId);
   if (!t) throw new HiddenProjectError();
   return t.project_id;
 }

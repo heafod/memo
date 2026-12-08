@@ -7,6 +7,7 @@ PR-3 落盘：管理员账号创建与登录 / 登出 / 改密；会话载体为
 
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -46,23 +47,65 @@ def _serializer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(settings.SECRET_KEY, salt="memo.session.v1")
 
 
-def create_session_token(user_id: uuid.UUID) -> str:
-    """签发签名会话 Cookie 值（载荷：user id + 签发时刻，用于过期判定）。"""
+@dataclass(frozen=True)
+class SessionData:
+    """签名 Cookie 载荷：账号 + 租户上下文 + 版本戳。"""
+
+    user_id: uuid.UUID
+    tenant_id: uuid.UUID | None
+    session_version: int | None
+    membership_version: int | None
+
+
+def create_session_token(
+    user_id: uuid.UUID,
+    tenant_id: uuid.UUID | None = None,
+    session_version: int | None = None,
+    membership_version: int | None = None,
+) -> str:
+    """签发签名会话 Cookie（登录后选租户前 tenant_id 为空）。"""
     return _serializer().dumps(
-        {"uid": str(user_id), "iat": datetime.now(UTC).timestamp()}
+        {
+            "uid": str(user_id),
+            "tid": str(tenant_id) if tenant_id is not None else None,
+            "sv": session_version,
+            "mv": membership_version,
+            "iat": datetime.now(UTC).timestamp(),
+        }
     )
 
 
-def read_session_token(token: str) -> uuid.UUID | None:
-    """校验签名会话 Cookie：签名有效且未过期返回 user id，否则 None。"""
+def _optional_int(data: dict[str, object], key: str) -> int | None:
+    value = data.get(key)
+    if value is None or not isinstance(value, (int, str)):
+        return None
+    try:
+        return int(value)
+    except TypeError, ValueError:
+        return None
+
+
+def read_session_token(token: str) -> SessionData | None:
+    """校验签名会话 Cookie：签名有效且未过期返回载荷，否则 None。"""
     try:
         data = _serializer().loads(token, max_age=SESSION_MAX_AGE_SECONDS)
     except BadSignature:
         return None
     try:
-        return uuid.UUID(data["uid"])
+        user_id = uuid.UUID(data["uid"])
     except KeyError, TypeError, ValueError:
         return None
+    tenant_raw = data.get("tid")
+    try:
+        tenant_id = uuid.UUID(tenant_raw) if tenant_raw else None
+    except TypeError, ValueError:
+        return None
+    return SessionData(
+        user_id=user_id,
+        tenant_id=tenant_id,
+        session_version=_optional_int(data, "sv"),
+        membership_version=_optional_int(data, "mv"),
+    )
 
 
 def session_expires_at() -> datetime:

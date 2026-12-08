@@ -14,14 +14,20 @@ PR-15b（R25）：创建与 PATCH 用合并后的值（请求里有用请求值�
 import logging
 import uuid
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, or_
 from sqlmodel import col, select
 
 from app import crud_domain, services, visibility
 from app.api import serializers
-from app.api.deps import CurrentUser, SessionDep
+from app.api.deps import (
+    CurrentUser,
+    SessionDep,
+    TenantContext,
+    require_roles,
+)
 from app.api.routes.files import _content_path
 from app.models import (
     Event,
@@ -43,6 +49,9 @@ from app.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/projects", tags=["projects"])
+
+Manager = Annotated[TenantContext, Depends(require_roles("Owner", "Admin"))]
+Creator = Annotated[TenantContext, Depends(require_roles("Owner", "Admin", "Member"))]
 
 
 def _check_refs(session: SessionDep, payload: ProjectCreate | ProjectUpdate) -> None:
@@ -78,8 +87,9 @@ def list_projects(
 
 @router.post("", response_model=ProjectPublic, status_code=201)
 def create_project(
-    payload: ProjectCreate, session: SessionDep, current_user: CurrentUser
+    payload: ProjectCreate, session: SessionDep, context: Creator
 ) -> ProjectPublic:
+    current_user = context.user
     if session.exec(select(Project).where(Project.key == payload.key)).first():
         raise HTTPException(status_code=409, detail="该项目标识已存在")
     _check_refs(session, payload)
@@ -106,8 +116,9 @@ def create_project(
 
 @router.put("/order", status_code=204)
 def reorder_projects(
-    payload: ProjectOrderIn, session: SessionDep, current_user: CurrentUser
+    payload: ProjectOrderIn, session: SessionDep, context: Manager
 ) -> None:
+    current_user = context.user
     """侧栏上移 / 下移：一次请求、一个事务写 order（PR-19 P19-AC3 / R23）。
 
     ``ids`` 必须恰好是当前可访问、未归档、未完成项目的一个排列；成功 204。
@@ -134,8 +145,9 @@ def update_project(
     project_id: uuid.UUID,
     payload: ProjectUpdate,
     session: SessionDep,
-    current_user: CurrentUser,
+    context: Manager,
 ) -> ProjectPublic:
+    current_user = context.user
     project = visibility.visible_project(session, current_user, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
@@ -169,8 +181,9 @@ def update_project(
 
 @router.delete("/{project_id}", status_code=204)
 def delete_project(
-    project_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+    project_id: uuid.UUID, session: SessionDep, context: Manager
 ) -> None:
+    current_user = context.user
     project = visibility.visible_project(session, current_user, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
@@ -216,8 +229,9 @@ def delete_project(
     responses=visibility.ARCHIVED_409,
 )
 def duplicate_project(
-    project_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+    project_id: uuid.UUID, session: SessionDep, context: Creator
 ) -> ProjectPublic:
+    current_user = context.user
     """复制项目（PR-18 AC28 / R28）：名加「 copy」，status=planning，milestones=[]，
     private 继承，members=[我, lead]，key 由 makeKey 生成；任务全复制且 status=todo，
     保留原 fav/created；一次事务（1 created project + 每任务 1 created）。

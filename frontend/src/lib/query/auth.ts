@@ -4,12 +4,34 @@ import { api, ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { queryClient } from './client';
 import { CREATION_SESSION_KEY, endCreationSession } from './creation-session';
+import { applySession, startSession } from './session';
 
 export type CurrentUser = components['schemas']['UserPublic'];
 export type LoginInput = components['schemas']['LoginIn'];
+export type TenantChoice = components['schemas']['TenantChoice'];
+export type TenantSelection = components['schemas']['TenantSelection'];
+export type LoginResult = CurrentUser | TenantSelection;
+
+export function isTenantSelection(result: LoginResult): result is TenantSelection {
+  return 'requires_tenant_selection' in result && result.requires_tenant_selection;
+}
 
 /** 会话 query key（docs/query-conventions.md「认证」）。 */
-export const authKeys = { me: ['auth', 'me'] as const };
+export const authKeys = { me: ['auth', 'me'] as const, tenants: ['auth', 'tenants'] as const };
+
+export const tenantsQueryOptions = queryOptions({
+  queryKey: authKeys.tenants,
+  queryFn: async (): Promise<TenantChoice[]> => {
+    const { data, error, response } = await api.GET('/api/auth/tenants');
+    if (data === undefined) throw new ApiError(response.status, error);
+    return data;
+  },
+  staleTime: Infinity,
+  retry: false,
+});
+
+/** 可切换租户列表（切换菜单用；未登录时由 401 统一处理）。 */
+export const useTenants = () => useQuery(tenantsQueryOptions);
 
 /**
  * 会话状态唯一来源：GET /api/auth/users/me（R12）。401 → null（未登录），其余错误抛出。
@@ -50,17 +72,39 @@ export function handleUnauthorized(navigateToLogin: () => void): void {
   navigateToLogin();
 }
 
-/** 登录：成功后写入会话；跳转（`next` 或启动页）由 GuestOnly 统一处理。 */
+/** 登录：单租户直接写入会话；多租户返回租户列表（待选），由登录页选择。 */
 export function useLogin() {
   return useMutation({
-    mutationFn: async (body: LoginInput): Promise<CurrentUser> => {
+    mutationFn: async (body: LoginInput): Promise<LoginResult> => {
       const { data, error, response } = await api.POST('/api/auth/login', { body });
       if (data === undefined) throw new ApiError(response.status, error);
       return data;
     },
-    onSuccess: user => {
+    onSuccess: async result => {
       endCreationSession();
-      queryClient.setQueryData(authKeys.me, user);
+      if (isTenantSelection(result)) {
+        applySession(queryClient, authKeys.me, null);
+        return;
+      }
+      await startSession(queryClient, authKeys.me, result);
+    },
+  });
+}
+
+/** 切换租户：重签 Cookie 后按新 tid 清空实体缓存，快照与已挂载观察者随后按新 key 重建。 */
+export function useSwitchTenant() {
+  return useMutation({
+    mutationFn: async (tenantId: string): Promise<CurrentUser> => {
+      const { data, error, response } = await api.POST('/api/auth/switch-tenant', {
+        body: { tenant_id: tenantId },
+      });
+      if (data === undefined) throw new ApiError(response.status, error);
+      return data;
+    },
+    onSuccess: async user => {
+      endCreationSession();
+      // 租户列表属于同一账号，保留其观察者与缓存。
+      await startSession(queryClient, authKeys.me, user, true);
     },
   });
 }
@@ -68,15 +112,18 @@ export function useLogin() {
 export function useLogout() {
   const navigate = useNavigate();
   return useMutation({
-    onMutate: () => endCreationSession('paused'),
+    onMutate: async () => {
+      endCreationSession('paused');
+      // 登出会清 Cookie：先取消在途查询，避免它们在无租户 Cookie 下返回 403。
+      await queryClient.cancelQueries();
+    },
     mutationFn: async (): Promise<void> => {
       const { response } = await api.POST('/api/auth/logout');
       if (!response.ok) throw new ApiError(response.status, undefined);
     },
     onSuccess: async () => {
       endCreationSession();
-      queryClient.clear();
-      queryClient.setQueryData(authKeys.me, null);
+      applySession(queryClient, authKeys.me, null);
       await navigate('/login', { replace: true });
     },
   });
