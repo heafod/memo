@@ -13,6 +13,7 @@ from sqlmodel import Session
 from app.core.db import engine
 from app.crud_domain import next_task_key
 from app.models import Project
+from tests.multitenant import tenant_session
 
 
 def test_next_task_key_blocks_on_held_project_lock(authed_client: TestClient) -> None:
@@ -24,12 +25,12 @@ def test_next_task_key_blocks_on_held_project_lock(authed_client: TestClient) ->
     assert resp.status_code == 201, resp.text
     pid = uuid.UUID(resp.json()["id"])
     try:
-        with Session(engine) as holder:
+        with tenant_session() as holder:
             project = holder.get(Project, pid)
             assert project is not None
             first = next_task_key(holder, project)
             assert first.endswith("-1")
-            with Session(engine) as waiter:
+            with tenant_session() as waiter:
                 # MySQL: innodb_lock_wait_timeout (seconds). PostgreSQL used lock_timeout.
                 waiter.execute(text("SET SESSION innodb_lock_wait_timeout = 1"))
                 other = waiter.get(Project, pid)

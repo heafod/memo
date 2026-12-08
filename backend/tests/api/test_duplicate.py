@@ -17,6 +17,7 @@ from sqlmodel import Session, col, select
 
 from app.core.db import engine
 from app.models import Activity, Notif
+from tests.multitenant import tenant_session
 
 
 def _snap(client: TestClient) -> dict[str, Any]:
@@ -87,7 +88,7 @@ def _delete_task_side_effects(ids: Iterable[str]) -> None:
     uuids = [uuid.UUID(tid) for tid in ids]
     if not uuids:
         return
-    with Session(engine) as session:
+    with tenant_session() as session:
         for row in session.exec(
             select(Activity).where(col(Activity.task_id).in_(uuids))
         ).all():

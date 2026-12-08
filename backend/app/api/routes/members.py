@@ -45,6 +45,17 @@ def list_members(session: SessionDep, _context: CurrentContext) -> list[MemberPu
     return [serializers.member_public(m) for m in session.exec(select(Member)).all()]
 
 
+@router.get("/{member_id}", response_model=MemberPublic)
+def get_member(
+    member_id: uuid.UUID, session: SessionDep, _context: CurrentContext
+) -> MemberPublic:
+    """单成员读取：不存在或跨租户一律 404。"""
+    member = crud_domain.get_member(session, member_id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="成员不存在")
+    return serializers.member_public(member)
+
+
 @router.post("", response_model=MemberPublic, status_code=201)
 def create_member(
     payload: MemberCreate, session: SessionDep, context: Manager
@@ -80,12 +91,7 @@ def create_member(
                 id=platform_user.id,
                 username=platform_user.username,
                 hashed_password=SENTINEL_PASSWORD_HASH,
-                owner_member_id=member.id,
             )
-            session.add(mirror)
-            session.commit()
-        elif mirror.owner_member_id != member.id:
-            mirror.owner_member_id = member.id
             session.add(mirror)
             session.commit()
         with Session(control_engine) as control:
@@ -150,8 +156,5 @@ def delete_member(member_id: uuid.UUID, session: SessionDep, context: Manager) -
             membership.membership_version += 1
             control.add(membership)
             control.commit()
-            mirror = session.get(User, membership.user_id)
-            if mirror is not None:
-                session.delete(mirror)
     session.delete(member)
     session.commit()

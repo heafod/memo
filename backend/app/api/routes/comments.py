@@ -1,6 +1,6 @@
 """评论路由（R11 领域 API；R2 通知：comment 事件投 assignee/lead、mention 投命中成员）。
 
-评论作者 = 当前用户关联成员（``user.owner_member_id``，R5 单管理员口径）。
+评论作者 = 当前用户关联成员（``user.member_id``，R5 单管理员口径）。
 
 R26（PR-17）：``POST /comments/{id}/reactions`` 对当前成员切换一个表情；只增删自己的
 id，空列表的键删除；表情限原型 6 个或这条评论上已有的键，否则 422。
@@ -40,7 +40,7 @@ def list_comments(
     current_user: CurrentUser,
     task_id: uuid.UUID | None = None,
 ) -> list[CommentPublic]:
-    withheld = visibility.withheld_project_ids(session, current_user)
+    withheld = visibility.withheld_project_ids(session, current_user.member_id)
     withheld_tasks = visibility.withheld_task_ids(session, withheld)
     stmt = select(Comment)
     if task_id is not None:
@@ -66,7 +66,7 @@ def _visible_comment(
         else crud_domain.get_comment(session, comment_id)
     )
     found = (
-        visibility.visible_task(session, current_user, comment.task_id)
+        visibility.visible_task(session, current_user.member_id, comment.task_id)
         if comment is not None
         else None
     )
@@ -87,13 +87,13 @@ def _visible_comment(
 def create_comment(
     payload: CommentCreate, session: SessionDep, current_user: CurrentUser
 ) -> CommentPublic:
-    found = visibility.visible_task(session, current_user, payload.task_id)
+    found = visibility.visible_task(session, current_user.member_id, payload.task_id)
     if found is None:
         raise HTTPException(status_code=422, detail="所属任务不存在")
     task, project = found
     if project.archived:
         visibility.raise_archived()
-    actor = current_user.owner_member_id
+    actor = current_user.member_id
     comment = Comment(task_id=task.id, by_id=actor, text=payload.text, reactions={})
     session.add(comment)
     session.flush()
@@ -111,7 +111,7 @@ def create_comment(
 
 def _require_author(comment: Comment, current_user: CurrentUser, detail: str) -> None:
     """PR-18 AC25：只许作者改 / 删；排在 404 → 409 之后（不可见的评论永远 404）。"""
-    me = current_user.owner_member_id
+    me = current_user.member_id
     if me is None or comment.by_id != me:
         raise HTTPException(status_code=403, detail=detail)
 
@@ -165,7 +165,7 @@ def toggle_reaction(
     emoji = payload.emoji
     if emoji not in REACTION_EMOJIS and emoji not in current:
         raise HTTPException(status_code=422, detail="不支持的表情")
-    me = current_user.owner_member_id
+    me = current_user.member_id
     if me is None:
         raise HTTPException(status_code=422, detail="当前用户没有关联成员")
     mine = str(me)

@@ -78,18 +78,29 @@ def list_projects(
     session: SessionDep, current_user: CurrentUser
 ) -> list[ProjectPublic | ProjectHiddenPublic]:
     """项目列表（R29）：行形状与快照 ``projects`` 同一序列化函数。"""
-    mine = visibility.my_project_ids(session, current_user)
+    mine = visibility.my_project_ids(session, current_user.member_id)
     return [
         serializers.project_row(session, p, visibility.is_hidden(p, mine))
         for p in session.exec(select(Project)).all()
     ]
 
 
+@router.get("/{project_id}", response_model=ProjectPublic)
+def get_project(
+    project_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+) -> ProjectPublic:
+    """单项目读取：不存在或跨租户/不可见一律 404（R29 同一口径）。"""
+    project = visibility.visible_project(session, current_user.member_id, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return serializers.project_public(session, project)
+
+
 @router.post("", response_model=ProjectPublic, status_code=201)
 def create_project(
     payload: ProjectCreate, session: SessionDep, context: Creator
 ) -> ProjectPublic:
-    current_user = context.user
+    current_user = context
     if session.exec(select(Project).where(Project.key == payload.key)).first():
         raise HTTPException(status_code=409, detail="该项目标识已存在")
     _check_refs(session, payload)
@@ -106,7 +117,7 @@ def create_project(
     services.log_activity(
         session,
         "created project",
-        current_user.owner_member_id,
+        current_user.member_id,
         project.id,
     )
     session.commit()
@@ -118,7 +129,7 @@ def create_project(
 def reorder_projects(
     payload: ProjectOrderIn, session: SessionDep, context: Manager
 ) -> None:
-    current_user = context.user
+    current_user = context
     """侧栏上移 / 下移：一次请求、一个事务写 order（PR-19 P19-AC3 / R23）。
 
     ``ids`` 必须恰好是当前可访问、未归档、未完成项目的一个排列；成功 204。
@@ -126,7 +137,7 @@ def reorder_projects(
     """
     # MySQL/InnoDB: lock all project rows (table-level SHARE ROW EXCLUSIVE is PostgreSQL-only).
     session.exec(select(Project.id).with_for_update()).all()
-    current = visibility.orderable_projects(session, current_user)
+    current = visibility.orderable_projects(session, current_user.member_id)
     current_ids = {p.id for p in current}
     if len(payload.ids) != len(set(payload.ids)) or set(payload.ids) != current_ids:
         raise HTTPException(status_code=422, detail="项目顺序无效")
@@ -147,8 +158,8 @@ def update_project(
     session: SessionDep,
     context: Manager,
 ) -> ProjectPublic:
-    current_user = context.user
-    project = visibility.visible_project(session, current_user, project_id)
+    current_user = context
+    project = visibility.visible_project(session, current_user.member_id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
     fields = payload.model_dump(exclude_unset=True)
@@ -170,9 +181,7 @@ def update_project(
     if member_ids is not None:
         crud_domain.set_project_members(session, project.id, member_ids)
     if archived_changed and fields["archived"]:
-        services.log_activity(
-            session, "archived", current_user.owner_member_id, project.id
-        )
+        services.log_activity(session, "archived", current_user.member_id, project.id)
     session.add(project)
     session.commit()
     session.refresh(project)
@@ -183,8 +192,8 @@ def update_project(
 def delete_project(
     project_id: uuid.UUID, session: SessionDep, context: Manager
 ) -> None:
-    current_user = context.user
-    project = visibility.visible_project(session, current_user, project_id)
+    current_user = context
+    project = visibility.visible_project(session, current_user.member_id, project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="项目不存在")
     # R29：同一事务内显式删掉外键不会级联删除的行（对所有项目生效，不只已归档）
@@ -231,17 +240,17 @@ def delete_project(
 def duplicate_project(
     project_id: uuid.UUID, session: SessionDep, context: Creator
 ) -> ProjectPublic:
-    current_user = context.user
+    current_user = context
     """复制项目（PR-18 AC28 / R28）：名加「 copy」，status=planning，milestones=[]，
     private 继承，members=[我, lead]，key 由 makeKey 生成；任务全复制且 status=todo，
     保留原 fav/created；一次事务（1 created project + 每任务 1 created）。
     """
-    src = visibility.visible_project(session, current_user, project_id)
+    src = visibility.visible_project(session, current_user.member_id, project_id)
     if src is None:
         raise HTTPException(status_code=404, detail="项目不存在")
     if src.archived:
         visibility.raise_archived()
-    actor = current_user.owner_member_id
+    actor = current_user.member_id
     new_name = f"{src.name} copy"
     excluded: set[str] = set()
     project: Project | None = None

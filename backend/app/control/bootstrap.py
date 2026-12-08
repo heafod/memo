@@ -1,23 +1,21 @@
-"""控制面建库/迁移与 tenant #1 一次性迁移（D2/D4）。
+"""控制面建库/迁移与默认租户初始化（业务库单库 + 独立控制库）。
 
 流程（``scripts/prestart.sh`` 在业务库迁移与 ``initial_data`` 之后调用）：
 
 1. 确保控制库存在（优先 root；否则应用账号需有 CREATE DATABASE 权限）；
-2. ``alembic -c alembic_control.ini upgrade head`` 建表；
-3. 把当前业务库登记为 ``slug=default`` 的 tenant #1；
+2. ``alembic -c alembic_control.ini upgrade head`` 建表/升级；
+3. 把当前业务库登记为 ``slug=default`` 的 tenant #1（不再有 db_name）；
 4. 把业务库 ``user`` 行复制为 ``platform_user``（保留 id 与哈希）；
-5. 按 ``user.owner_member_id`` 建 Owner membership；
+5. 为默认租户补齐 tenant_role 四行、tenant_setting.workspace 与 membership；
 6. 业务库 ``user.hashed_password`` 改为不可验证哨兵值（认证只走控制库）。
 
 幂等：重复执行不新增账号/租户/成员关系，不覆盖已有控制面密码或角色。
-回滚：见 ``backend/scripts/migrate-tenant1.sh`` 与 ``backend/docs/multitenant-first-cut.md``。
 """
 
 from __future__ import annotations
 
 import logging
 import re
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +29,16 @@ from sqlmodel import Session, select
 from app.core.config import settings
 from app.core.db import engine
 from app.models import Member, User
+from app.tenancy.constants import (
+    BUILTIN_ROLES,
+    DEFAULT_RETENTION_DAYS,
+    DEFAULT_TENANT_ID,
+    DEFAULT_TENANT_NAME,
+    DEFAULT_TENANT_SLUG,
+)
 
 from .db import control_engine
-from .models import PlatformUser, Tenant, TenantMembership
+from .models import PlatformUser, Tenant, TenantMembership, TenantRole, TenantSetting
 
 logger = logging.getLogger(__name__)
 
@@ -111,41 +116,70 @@ def upgrade_control_schema() -> None:
     command.upgrade(config, "head")
 
 
-def _role_for(user: User, business_session: Session) -> str:
-    if user.owner_member_id is None:
-        return "Owner"
-    member = business_session.get(Member, user.owner_member_id)
+def _workspace_value(tenant: Tenant) -> dict[str, Any]:
+    return {
+        "name": tenant.name,
+        "url": settings.FRONTEND_HOST,
+        "color": "#3B82C4",
+    }
+
+
+def ensure_tenant_seed_rows(session: Session, tenant: Tenant) -> None:
+    for role in BUILTIN_ROLES:
+        row = session.get(TenantRole, (tenant.id, role))
+        if row is None:
+            session.add(TenantRole(tenant_id=tenant.id, role=role))
+    setting = session.get(TenantSetting, (tenant.id, "workspace"))
+    if setting is None:
+        session.add(
+            TenantSetting(
+                tenant_id=tenant.id,
+                key="workspace",
+                value=_workspace_value(tenant),
+            )
+        )
+    session.commit()
+
+
+def _default_owner_member(
+    session: Session, tenant: Tenant, username: str
+) -> Member | None:
+    """按邮箱优先、Owner 角色兜底解析默认租户成员；不自动创建、不猜测。"""
+    member = session.exec(
+        select(Member).where(Member.tenant_id == tenant.id, Member.email == username)
+    ).first()
     if member is None:
-        return "Owner"
-    return (
-        member.role
-        if member.role in {"Owner", "Admin", "Member", "Guest"}
-        else "Member"
-    )
+        member = session.exec(
+            select(Member).where(Member.tenant_id == tenant.id, Member.role == "Owner")
+        ).first()
+    return member
 
 
 def bootstrap_default_tenant(business_engine: Engine | None = None) -> Tenant:
     """把当前业务库登记为 tenant #1，并复制账号/成员关系（幂等）。"""
     business = business_engine or engine
-    business_db = make_url(str(settings.DATABASE_URL)).database
-    if not business_db:
-        raise ValueError("DATABASE_URL 缺少库名，无法登记 tenant #1")
 
     ensure_control_database()
     upgrade_control_schema()
 
     with Session(business) as bsession, Session(control_engine) as csession:
-        tenant = csession.exec(select(Tenant).where(Tenant.slug == "default")).first()
+        tenant = csession.exec(
+            select(Tenant).where(Tenant.slug == DEFAULT_TENANT_SLUG)
+        ).first()
         if tenant is None:
-            tenant = Tenant(slug="default", name="Default", db_name=business_db)
+            tenant = Tenant(
+                id=DEFAULT_TENANT_ID,
+                slug=DEFAULT_TENANT_SLUG,
+                name=DEFAULT_TENANT_NAME,
+                status="active",
+                current_step=None,
+                retention_days=DEFAULT_RETENTION_DAYS,
+            )
             csession.add(tenant)
             csession.commit()
             csession.refresh(tenant)
-        elif tenant.db_name != business_db:
-            raise RuntimeError(
-                "控制库中 default 租户已绑定其他业务库："
-                f"{tenant.db_name!r} != {business_db!r}；拒绝自动改绑"
-            )
+
+        ensure_tenant_seed_rows(csession, tenant)
 
         users = bsession.exec(select(User)).all()
         for user in users:
@@ -172,21 +206,24 @@ def bootstrap_default_tenant(business_engine: Engine | None = None) -> Tenant:
                     f"{platform_user.username!r} != {user.username!r}"
                 )
 
+            member = _default_owner_member(bsession, tenant, user.username)
             membership = csession.get(TenantMembership, (user.id, tenant.id))
-            if membership is None:
+            if member is None:
+                logger.warning(
+                    "默认租户缺少账号 %s 对应的 member，保留既有 membership 不猜测",
+                    user.username,
+                )
+            elif membership is None:
                 membership = TenantMembership(
                     user_id=user.id,
                     tenant_id=tenant.id,
-                    member_id=user.owner_member_id or user.id,
-                    role=_role_for(user, bsession),
+                    member_id=member.id,
+                    role=member.role,
                 )
                 csession.add(membership)
                 csession.commit()
-            elif (
-                user.owner_member_id is not None
-                and membership.member_id != user.owner_member_id
-            ):
-                membership.member_id = user.owner_member_id
+            elif membership.member_id != member.id:
+                membership.member_id = member.id
                 membership.membership_version += 1
                 csession.add(membership)
                 csession.commit()
@@ -202,48 +239,11 @@ def bootstrap_default_tenant(business_engine: Engine | None = None) -> Tenant:
     return tenant
 
 
-def provision_tenant(
-    *,
-    slug: str,
-    name: str,
-    db_name: str,
-    owner_user_id: uuid.UUID,
-    owner_member_id: uuid.UUID,
-    role: str = "Owner",
-    business_engine: Engine | None = None,
-) -> Tenant:
-    """登记一个租户并为指定账号建 membership（测试/后续开通流程复用）。"""
-    del business_engine  # 业务库建表/镜像由调用方负责；此处只写控制面。
-    with Session(control_engine) as csession:
-        tenant = csession.exec(select(Tenant).where(Tenant.slug == slug)).first()
-        if tenant is None:
-            tenant = Tenant(slug=slug, name=name, db_name=db_name)
-            csession.add(tenant)
-            csession.commit()
-            csession.refresh(tenant)
-        elif tenant.db_name != db_name:
-            raise RuntimeError(f"租户 {slug!r} 已绑定其他业务库")
-        membership = csession.get(TenantMembership, (owner_user_id, tenant.id))
-        if membership is None:
-            csession.add(
-                TenantMembership(
-                    user_id=owner_user_id,
-                    tenant_id=tenant.id,
-                    member_id=owner_member_id,
-                    role=role,
-                )
-            )
-            csession.commit()
-        csession.refresh(tenant)
-        csession.expunge(tenant)
-        return tenant
-
-
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     logger.info("控制面：确保数据库与表结构")
     tenant = bootstrap_default_tenant()
-    logger.info("控制面：tenant #1 就绪（%s / %s）", tenant.slug, tenant.db_name)
+    logger.info("控制面：默认租户就绪（%s）", tenant.slug)
 
 
 if __name__ == "__main__":

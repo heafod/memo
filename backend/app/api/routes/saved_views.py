@@ -36,7 +36,7 @@ def _check_project(
     session: SessionDep, current_user: CurrentUser, project_id: uuid.UUID
 ) -> None:
     """请求体项目：不存在或不可见 422；已归档 409。"""
-    project = visibility.visible_project(session, current_user, project_id)
+    project = visibility.visible_project(session, current_user.member_id, project_id)
     if project is None:
         raise HTTPException(status_code=422, detail="所属项目不存在")
     if project.archived:
@@ -49,7 +49,9 @@ def _visible_view(
     """路径视图：不存在或所属项目不可见 404；所属项目已归档 409。"""
     saved_view = crud_domain.get_saved_view(session, saved_view_id)
     project = (
-        visibility.visible_project(session, current_user, saved_view.project_id)
+        visibility.visible_project(
+            session, current_user.member_id, saved_view.project_id
+        )
         if saved_view is not None
         else None
     )

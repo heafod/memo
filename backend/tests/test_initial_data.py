@@ -3,7 +3,7 @@
 连跑两次 ``init()`` 断言：
 
 - 管理员账号不重复创建（用户名唯一，第二次为无操作）；
-- ``owner_member_id`` 关联成立：用户指向一条 role=Owner 的 member 记录；
+- 默认租户 membership 关联成立：member_id 指向一条 role=Owner 的 member 记录；
 - 第二次运行不重复建 Owner 成员（Owner 计数不增）；
 - PR-4 全量种子幂等：连跑两次后各实体计数不变（自然键判重，零重复零报错）；
 - Owner 衔接（调度方核定）：既有 Owner（email=FIRST_SUPERUSER）就地更新展示字段
@@ -14,6 +14,8 @@
 from sqlmodel import Session, func, select
 
 from app import seed_data
+from app.control.db import control_engine
+from app.control.models import TenantMembership
 from app.core.config import settings
 from app.core.db import engine
 from app.initial_data import init
@@ -32,6 +34,7 @@ from app.models import (
     Team,
     User,
 )
+from tests.multitenant import default_tenant, tenant_session
 
 
 def _counts(session: Session) -> dict[str, int]:
@@ -61,12 +64,16 @@ def test_initial_data_idempotent_and_owner_linked() -> None:  # R13, R5
     init()  # 第一次：创建（或确认）管理员并关联 Owner
     init()  # 第二次：无操作（幂等）
 
-    with Session(engine) as session:
+    with tenant_session() as session:
         user = session.exec(select(User)).first()
         assert user is not None
-        assert user.owner_member_id is not None
 
-        owner = session.get(Member, user.owner_member_id)
+        with Session(control_engine) as control:
+            membership = control.get(
+                TenantMembership, (user.id, default_tenant().id)
+            )
+        assert membership is not None
+        owner = session.get(Member, membership.member_id)
         assert owner is not None
         assert owner.role == "Owner"
 
@@ -78,17 +85,17 @@ def test_initial_data_idempotent_and_owner_linked() -> None:  # R13, R5
 def test_seed_idempotent_second_run_zero_growth() -> None:  # R13
     """连跑两次 init()：各实体计数不变（自然键判重，零重复零报错）。"""
     init()
-    with Session(engine) as session:
+    with tenant_session() as session:
         before = _counts(session)
     init()
-    with Session(engine) as session:
+    with tenant_session() as session:
         after = _counts(session)
     assert before == after
 
 
 def test_seed_covers_all_entities_with_counts() -> None:  # R13, R11
     """种子覆盖全实体（含 notifs / activity / files / events / saved_view）。"""
-    with Session(engine) as session:
+    with tenant_session() as session:
         counts = _counts(session)
     assert counts["members"] >= len(seed_data.MEMBERS)
     assert counts["teams"] >= len(seed_data.TEAMS)
@@ -108,10 +115,15 @@ def test_seed_covers_all_entities_with_counts() -> None:  # R13, R11
 
 def test_owner_member_updated_in_place() -> None:  # R13, R5
     """既有 Owner（PR-3 最小记录）就地更新展示字段，id 与 email 不变。"""
-    with Session(engine) as session:
+    with tenant_session() as session:
         user = session.exec(select(User)).first()
-        assert user is not None and user.owner_member_id is not None
-        owner = session.get(Member, user.owner_member_id)
+        assert user is not None
+        with Session(control_engine) as control:
+            membership = control.get(
+                TenantMembership, (user.id, default_tenant().id)
+            )
+        assert membership is not None
+        owner = session.get(Member, membership.member_id)
         assert owner is not None
         assert owner.email == settings.FIRST_SUPERUSER  # email 保留
         assert owner.name == "林一舟"  # 展示字段就地更新
@@ -123,7 +135,7 @@ def test_owner_member_updated_in_place() -> None:  # R13, R5
 
 
 def test_admin_preference_has_workspace_key() -> None:  # R7, R13
-    with Session(engine) as session:
+    with tenant_session() as session:
         user = session.exec(select(User)).first()
         assert user is not None
         pref = session.exec(

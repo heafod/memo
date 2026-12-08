@@ -59,7 +59,9 @@ def _visible_subtask(
             else None
         )
         found = (
-            visibility.visible_task(session, current_user, link.parent_task_id)
+            visibility.visible_task(
+                session, current_user.member_id, link.parent_task_id
+            )
             if link is not None
             else None
         )
@@ -80,7 +82,7 @@ def _visible_subtask(
         else None
     )
     found = (
-        visibility.visible_task(session, current_user, link.parent_task_id)
+        visibility.visible_task(session, current_user.member_id, link.parent_task_id)
         if link is not None
         else None
     )
@@ -103,7 +105,7 @@ def _visible_subtask(
         else None
     )
     found = (
-        visibility.visible_task(session, current_user, link.parent_task_id)
+        visibility.visible_task(session, current_user.member_id, link.parent_task_id)
         if link is not None
         else None
     )
@@ -124,7 +126,7 @@ def _visible_subtask(
 def create_subtask(
     payload: SubtaskCreate, session: SessionDep, current_user: CurrentUser
 ) -> SubtaskPublic:
-    found = visibility.visible_task(session, current_user, payload.task_id)
+    found = visibility.visible_task(session, current_user.member_id, payload.task_id)
     if found is None:
         raise HTTPException(status_code=422, detail="所属任务不存在")
     task, project = found
@@ -148,7 +150,7 @@ def create_subtask(
     services.log_activity(
         session,
         "added subtask to",
-        current_user.owner_member_id,
+        current_user.member_id,
         task.project_id,
         task.id,
         f"“{title}”",
@@ -176,7 +178,7 @@ def update_subtask(
         member = crud_domain.get_member(session, payload.assignee_id)
         if member is None:
             raise HTTPException(status_code=422, detail="负责人成员不存在")
-    actor = current_user.owner_member_id
+    actor = current_user.member_id
     if title is not None:
         subtask.title = title
     if "assignee_id" in fields and payload.assignee_id != subtask.assignee_id:
@@ -246,7 +248,7 @@ def convert_subtask(
     subtask, link, parent, project = _visible_subtask(
         session, current_user, subtask_id, lock=True
     )
-    actor = current_user.owner_member_id
+    actor = current_user.member_id
     done = subtask.done
     task = Task(
         project_id=parent.project_id,
@@ -258,7 +260,7 @@ def convert_subtask(
         due=subtask.due,
         desc=_note_html(subtask.note) if subtask.note else "",
         key=crud_domain.next_task_key(session, project),
-        order=crud_domain.next_task_order(session),
+        order=crud_domain.next_task_order(session, project.id),
         completed_at=get_datetime_utc() if done else None,
     )
     session.add(task)

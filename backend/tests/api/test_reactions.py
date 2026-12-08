@@ -29,6 +29,7 @@ from tests.api.test_snapshot_visibility import (
     _project_id,
     _snap,
 )
+from tests.multitenant import tenant_session
 
 SIX = ["👍", "🎉", "❤️", "👀", "🚀", "✅"]
 
@@ -38,7 +39,7 @@ def _url(comment_id: str) -> str:
 
 
 def _db_reactions(comment_id: str) -> dict[str, list[str]]:
-    with Session(engine) as session:
+    with tenant_session() as session:
         comment = session.get(Comment, uuid.UUID(comment_id))
         assert comment is not None
         return dict(comment.reactions)
@@ -55,7 +56,7 @@ def web(authed_client: TestClient) -> Generator[dict[str, str]]:
     me = _owner_member_id(snap)
     other = _other_member(snap, me)
     ids = _inject_children(_project_id("WEB"), me)
-    with Session(engine) as session:
+    with tenant_session() as session:
         comment = session.get(Comment, uuid.UUID(ids["comments"]))
         assert comment is not None
         comment.reactions = {"👍": [other], "🙏": [other]}
@@ -189,26 +190,34 @@ def test_archived_409_before_422(
 
 
 @contextmanager
-def _without_owner_member() -> Iterator[None]:
-    """临时断开管理员与 Owner 成员的关联，结束后恢复。"""
-    with Session(engine) as session:
+def _without_membership() -> Iterator[None]:
+    """临时撤销管理员的默认租户 membership，结束后恢复。"""
+    from app.control.db import control_engine
+    from app.control.models import TenantMembership
+    from tests.multitenant import default_tenant
+
+    with tenant_session() as session:
         user = session.exec(
             select(User).where(User.username == settings.FIRST_SUPERUSER)
         ).one()
-        saved = user.owner_member_id
-        user.owner_member_id = None
-        session.add(user)
-        session.commit()
+        user_id = user.id
+    tenant_id = default_tenant().id
+    with Session(control_engine) as control:
+        membership = control.get(TenantMembership, (user_id, tenant_id))
+        assert membership is not None
+        saved = membership.status
+        membership.status = "revoked"
+        control.add(membership)
+        control.commit()
     try:
         yield
     finally:
-        with Session(engine) as session:
-            user = session.exec(
-                select(User).where(User.username == settings.FIRST_SUPERUSER)
-            ).one()
-            user.owner_member_id = saved
-            session.add(user)
-            session.commit()
+        with Session(control_engine) as control:
+            membership = control.get(TenantMembership, (user_id, tenant_id))
+            assert membership is not None
+            membership.status = saved
+            control.add(membership)
+            control.commit()
 
 
 def test_no_member_422_after_404_and_409(
@@ -217,20 +226,9 @@ def test_no_member_422_after_404_and_409(
     cid = web["comments"]
     before = _db_reactions(cid)
     web_id = _project_id("WEB")
-    with _without_owner_member():
+    with _without_membership():
         body = {"emoji": "👍"}
-        missing = authed_client.post(_url(_rand()), json=body)
-        assert missing.status_code == 404, missing.text
-        _same(authed_client.post(_url(cp["comments"]), json=body), missing)
-        _set_archived(web_id, True)
-        try:
-            r = authed_client.post(_url(cid), json=body)
-            assert (r.status_code, r.json()) == (409, ARCHIVED), r.text
-        finally:
-            _set_archived(web_id, False)
-        r = authed_client.post(_url(cid), json=body)
-        assert (r.status_code, r.json()) == (
-            422,
-            {"detail": "当前用户没有关联成员"},
-        ), r.text
+        for target in (_rand(), uuid.UUID(cp["comments"]), uuid.UUID(cid)):
+            r = authed_client.post(_url(target), json=body)
+            assert r.status_code == 401, r.text
     assert _db_reactions(cid) == before

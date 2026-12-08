@@ -29,7 +29,8 @@ from sqlmodel import Session, select
 
 from app.core.db import engine
 from app.main import app
-from app.models import Project, Task, User
+from app.models import Member, Project, Task, User
+from tests.multitenant import tenant_session
 from tests.api.test_snapshot_visibility import (
     HIDDEN_ROW_KEYS,
     _owner_member_id,
@@ -59,12 +60,20 @@ def second(authed_client: TestClient) -> Generator[tuple[TestClient, str]]:
 
     snap = _snap(authed_client)
     me = str(_owner_member_id(snap))
-    with Session(engine) as session:
+    from app.control.db import control_engine
+    from app.control.models import TenantMembership
+    from tests.multitenant import default_tenant
+
+    with Session(control_engine) as control:
         bound = {
-            str(u.owner_member_id)
-            for u in session.exec(select(User)).all()
-            if u.owner_member_id is not None
+            str(m.member_id)
+            for m in control.exec(
+                select(TenantMembership).where(
+                    TenantMembership.tenant_id == default_tenant().id
+                )
+            ).all()
         }
+    with tenant_session() as session:
         candidates = session.exec(select(Member)).all()
         member = next(
             m
@@ -82,7 +91,7 @@ def second(authed_client: TestClient) -> Generator[tuple[TestClient, str]]:
         member_id=uuid.UUID(member_b),
         role=role,
     )
-    with Session(engine) as session:
+    with tenant_session() as session:
         row = session.get(User, user_id)
         assert row is not None
         username = row.username
@@ -113,7 +122,7 @@ def _delete(client: TestClient, project_id: str) -> None:
 
 
 def _add_task(project_id: str) -> str:
-    with Session(engine) as session:
+    with tenant_session() as session:
         task = Task(
             key=f"PR15B-{uuid.uuid4().hex[:6]}",
             project_id=uuid.UUID(project_id),
@@ -170,7 +179,7 @@ def test_project_join_leave(
         )
         assert resp.status_code == 422
         assert resp.json() == {"detail": "项目成员不存在"}
-        with Session(engine) as session:
+        with tenant_session() as session:
             project = session.get(Project, uuid.UUID(pid))
             assert project is not None and not project.archived
         snap_b = _snap(b)
@@ -294,7 +303,7 @@ def test_create_start_after_due_422(authed_client: TestClient) -> None:
         },
     )
     assert resp.status_code == 422 and resp.json() == DATES
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert (
             session.exec(select(Project).where(Project.key == f"T{tag}")).first()
             is None
@@ -359,7 +368,7 @@ def test_milestones_null_422(
         json={"key": f"T{tag}", "name": f"PR-15b {tag}", "milestones": None},
     )
     assert resp.status_code == 422, resp.text
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert (
             session.exec(select(Project).where(Project.key == f"T{tag}")).first()
             is None
@@ -373,7 +382,7 @@ def test_milestones_null_422(
         f"/api/projects/{pid}", json={"name": "改名", "milestones": None}
     )
     assert resp.status_code == 422, resp.text
-    with Session(engine) as session:
+    with tenant_session() as session:
         row = session.get(Project, uuid.UUID(pid))
         assert row is not None
         assert row.milestones == [_OK] and row.name == proj["name"]
@@ -391,7 +400,7 @@ def test_legacy_inverted_dates(
 ) -> None:
     pid = proj["id"]
     # 直接写库造旧数据：start 晚于 due
-    with Session(engine) as session:
+    with tenant_session() as session:
         row = session.get(Project, uuid.UUID(pid))
         assert row is not None
         row.start = date(2026, 12, 5)
@@ -424,7 +433,7 @@ def test_milestones_json_null_returns_empty_list(
     from sqlalchemy import text
 
     pid = proj["id"]
-    with Session(engine) as session:
+    with tenant_session() as session:
         session.execute(
             text("UPDATE project SET milestones = 'null' WHERE id = :id"),
             {"id": pid},
@@ -438,7 +447,7 @@ def test_milestones_json_null_returns_empty_list(
         assert projects.status_code == 200, projects.text
         assert next(p for p in projects.json() if p["id"] == pid)["milestones"] == []
     finally:
-        with Session(engine) as session:
+        with tenant_session() as session:
             session.execute(
                 text("UPDATE project SET milestones = CAST('[]' AS JSON) WHERE id = :id"),
                 {"id": pid},

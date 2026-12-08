@@ -78,7 +78,7 @@ class UserPublic(BaseModel):
         return cls(
             id=user.id,
             username=user.username,
-            owner_member_id=user.owner_member_id,
+            owner_member_id=None,
             tenant_id=tenant_id,
             tenant_slug=tenant_slug,
             tenant_name=tenant_name,
@@ -165,7 +165,7 @@ def login(
             status_code=status.HTTP_400_BAD_REQUEST, detail="用户名或密码错误"
         )
     memberships = control_crud.active_memberships(session, platform_user.id)
-    if not memberships:
+    if not memberships and not platform_user.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="该账号未加入任何租户"
         )
@@ -213,12 +213,9 @@ def switch_tenant(
         session, platform_user.id, payload.tenant_id
     )
     tenant = control_crud.get_tenant(session, payload.tenant_id)
-    if (
-        membership is None
-        or membership.status != "active"
-        or tenant is None
-        or tenant.status != "active"
-    ):
+    if tenant is None or tenant.status == "deleted":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="租户不存在")
+    if membership is None or membership.status != "active" or tenant.status != "active":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该租户"
         )
@@ -260,13 +257,15 @@ def logout(response: Response) -> dict[str, bool]:
 
 @router.get("/users/me", response_model=UserPublic)
 def read_me(context: CurrentContext) -> UserPublic:
-    """当前登录用户与租户（R12 认证例外断言的受保护哨兵端点）。"""
-    return UserPublic.of(
-        context.user,
-        tenant_id=context.tenant.id,
-        tenant_slug=context.tenant.slug,
-        tenant_name=context.tenant.name,
-        role=context.membership.role,
+    """当前登录用户与租户（R12 认证例外断言的受保护哨兵端点）。
+
+    ``owner_member_id`` 为兼容字段，值只取 ``tenant_membership.member_id``。
+    """
+    return UserPublic.for_membership(
+        context.platform_user,
+        context.membership,
+        context.tenant.slug,
+        context.tenant.name,
     )
 
 
@@ -291,10 +290,9 @@ def change_password(
             status_code=status.HTTP_400_BAD_REQUEST, detail="旧密码错误"
         )
     control_crud.update_password(session, plain_user, payload.new_password)
-    return UserPublic.of(
-        context.user,
-        tenant_id=context.tenant.id,
-        tenant_slug=context.tenant.slug,
-        tenant_name=context.tenant.name,
-        role=context.membership.role,
+    return UserPublic.for_membership(
+        context.platform_user,
+        context.membership,
+        context.tenant.slug,
+        context.tenant.name,
     )

@@ -18,7 +18,7 @@
   MySQL UNIQUE 对 NULL 与 PostgreSQL NULLS DISTINCT 同口径，允许多条 task_id 为空）。
 - 工作区名称 / URL 存管理员 preferences 的 ``workspace`` 键（单例语义，不新增表）。
 - 产品内辅助模型配置（R31）存 ``assist_model_config`` 单行表：接口地址、模型标识与密钥；密钥不进仓库，读取脱敏。
-- ``user.owner_member_id`` 关联 Owner 成员：管理员账号 ↔ 成员数据实体的唯一连接点（R5）。
+- ``user.member_id`` 关联 Owner 成员：管理员账号 ↔ 成员数据实体的唯一连接点（R5）。
 
 枚举取值以注释标注，落库为 varchar，取值校验在 PR-4 的 API schema 层。
 """
@@ -33,6 +33,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     Double,
+    ForeignKeyConstraint,
     Text,
     TypeDecorator,
     UniqueConstraint,
@@ -109,6 +110,18 @@ def get_datetime_utc() -> datetime:
     return datetime.now(UTC)
 
 
+class TenantMixin(SQLModel):
+    """租户域公共列：``tenant_id`` NOT NULL，由 TenantSession 自动填充与校验。"""
+
+    tenant_id: uuid.UUID | None = Field(
+        default=None,
+        primary_key=True,
+        index=True,
+        sa_type=UuidChar,
+        sa_column_kwargs={"nullable": False},
+    )
+
+
 def _json_array_column() -> Column[Any]:
     """弱结构数组列（MySQL JSON，默认空数组）。"""
     return Column(
@@ -123,10 +136,11 @@ def _json_object_column() -> Column[Any]:
     )
 
 
-class Team(SQLModel, table=True):
+class Team(TenantMixin, table=True):
     """团队（R5：纯数据实体，不绑定登录账号）。"""
 
     __tablename__ = "team"
+    __table_args__ = (UniqueConstraint("tenant_id", "id", name="uq_team_tenant_id"),)
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -139,10 +153,14 @@ class Team(SQLModel, table=True):
     desc: str = Field(default="", max_length=2000)
 
 
-class Member(SQLModel, table=True):
+class Member(TenantMixin, table=True):
     """成员（R5：纯数据实体；role/status 取值见注释）。"""
 
     __tablename__ = "member"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_member_tenant_id"),
+        UniqueConstraint("tenant_id", "email", name="uq_member_tenant_email"),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -150,7 +168,7 @@ class Member(SQLModel, table=True):
         sa_type=UuidChar,
     )
     name: str = Field(max_length=120)
-    email: str = Field(unique=True, index=True, max_length=255)
+    email: str = Field(max_length=255)
     role: str = Field(default="Member", max_length=16)  # Owner/Admin/Member/Guest
     team_id: uuid.UUID | None = Field(
         default=None,
@@ -169,17 +187,21 @@ class Member(SQLModel, table=True):
     )
 
 
-class Project(SQLModel, table=True):
+class Project(TenantMixin, table=True):
     """项目。成员走 project_member_link，团队 / 负责人为单值外键（原型单值语义）。"""
 
     __tablename__ = "project"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_project_tenant_id"),
+        UniqueConstraint("tenant_id", "key", name="uq_project_tenant_key"),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
         primary_key=True,
         sa_type=UuidChar,
     )
-    key: str = Field(unique=True, index=True, max_length=16)
+    key: str = Field(max_length=16)
     name: str = Field(max_length=120)
     status: str = Field(
         default="planning", max_length=16
@@ -214,20 +236,28 @@ class Project(SQLModel, table=True):
     order: float = Field(sa_column=Column(Double, nullable=False, default=0))
 
 
-class Task(SQLModel, table=True):
+class Task(TenantMixin, table=True):
     """任务。依赖与子任务走关联表；排序用 Float8 分数插值（order 列）。"""
 
     __tablename__ = "task"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_task_tenant_id"),
+        UniqueConstraint("tenant_id", "key", name="uq_task_tenant_key"),
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="CASCADE",
+            name="fk_task_tenant_project",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
         primary_key=True,
         sa_type=UuidChar,
     )
-    key: str = Field(unique=True, index=True, max_length=24)
+    key: str = Field(max_length=24)
     project_id: uuid.UUID = Field(
-        foreign_key="project.id",
-        ondelete="CASCADE",
         index=True,
         sa_type=UuidChar,
     )
@@ -267,10 +297,19 @@ class Task(SQLModel, table=True):
     )
 
 
-class Comment(SQLModel, table=True):
+class Comment(TenantMixin, table=True):
     """任务评论；reactions 为弱结构映射（表情 → 成员 id 列表）。"""
 
     __tablename__ = "comment"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_comment_tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "task_id"],
+            ["task.tenant_id", "task.id"],
+            ondelete="CASCADE",
+            name="fk_comment_tenant_task",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -278,8 +317,6 @@ class Comment(SQLModel, table=True):
         sa_type=UuidChar,
     )
     task_id: uuid.UUID = Field(
-        foreign_key="task.id",
-        ondelete="CASCADE",
         index=True,
         sa_type=UuidChar,
     )
@@ -298,10 +335,19 @@ class Comment(SQLModel, table=True):
     reactions: dict[str, list[str]] = Field(sa_column=_json_object_column())
 
 
-class Activity(SQLModel, table=True):
+class Activity(TenantMixin, table=True):
     """项目动态（按天分桶、类型/按人过滤由 PR-4 的查询实现）。"""
 
     __tablename__ = "activity"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_activity_tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="CASCADE",
+            name="fk_activity_tenant_project",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -324,8 +370,6 @@ class Activity(SQLModel, table=True):
         sa_type=UuidChar,
     )
     project_id: uuid.UUID = Field(
-        foreign_key="project.id",
-        ondelete="CASCADE",
         index=True,
         sa_type=UuidChar,
     )
@@ -336,18 +380,29 @@ class Activity(SQLModel, table=True):
     extra: str = Field(default="", max_length=512)
 
 
-class Notif(SQLModel, table=True):
+class Notif(TenantMixin, table=True):
     """通知（R2 四类事件：mention/assign/comment/update）。
 
     收件人为 ``member_id``；同事件对同一成员去重由
-    （type, task_id, member_id）唯一约束兜底（任务为空时 MySQL UNIQUE 允许多个 NULL，
-    与原 Postgres NULLS DISTINCT 同口径；系统类通知不受影响）。
+    （tenant_id, type, task_id, member_id）唯一约束兜底（任务为空时 MySQL UNIQUE
+    允许多个 NULL，与原 Postgres NULLS DISTINCT 同口径；系统类通知不受影响）。
     """
 
     __tablename__ = "notif"
     __table_args__ = (
         UniqueConstraint(
-            "type", "task_id", "member_id", name="uq_notif_type_task_member"
+            "tenant_id",
+            "type",
+            "task_id",
+            "member_id",
+            name="uq_notif_tenant_type_task_member",
+        ),
+        UniqueConstraint("tenant_id", "id", name="uq_notif_tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "member_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="CASCADE",
+            name="fk_notif_tenant_member",
         ),
     )
 
@@ -379,8 +434,6 @@ class Notif(SQLModel, table=True):
         sa_type=UuidChar,
     )
     member_id: uuid.UUID = Field(
-        foreign_key="member.id",
-        ondelete="CASCADE",
         index=True,
         sa_type=UuidChar,
     )
@@ -393,7 +446,7 @@ class Notif(SQLModel, table=True):
     read: bool = Field(default=False)
 
 
-class File(SQLModel, table=True):
+class File(TenantMixin, table=True):
     """文件元数据（R4b：内容存卷，元数据入库）。
 
     ``type`` 为展示分类（fig/pdf/zip/img/sheet/doc/code/other，由扩展名推导，
@@ -401,6 +454,15 @@ class File(SQLModel, table=True):
     """
 
     __tablename__ = "file"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_file_tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="CASCADE",
+            name="fk_file_tenant_project",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -408,8 +470,6 @@ class File(SQLModel, table=True):
         sa_type=UuidChar,
     )
     project_id: uuid.UUID = Field(
-        foreign_key="project.id",
-        ondelete="CASCADE",
         index=True,
         sa_type=UuidChar,
     )
@@ -436,10 +496,11 @@ class File(SQLModel, table=True):
     )
 
 
-class Event(SQLModel, table=True):
+class Event(TenantMixin, table=True):
     """日历事件（R17：title 与 date 必填，time/project 可空）。"""
 
     __tablename__ = "event"
+    __table_args__ = (UniqueConstraint("tenant_id", "id", name="uq_event_tenant_id"),)
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -458,10 +519,19 @@ class Event(SQLModel, table=True):
     )
 
 
-class SavedView(SQLModel, table=True):
+class SavedView(TenantMixin, table=True):
     """项目内保存视图（R18：命名 + 布局 + 过滤条件；不存排序与分组）。"""
 
     __tablename__ = "saved_view"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_saved_view_tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="CASCADE",
+            name="fk_saved_view_tenant_project",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -469,8 +539,6 @@ class SavedView(SQLModel, table=True):
         sa_type=UuidChar,
     )
     project_id: uuid.UUID = Field(
-        foreign_key="project.id",
-        ondelete="CASCADE",
         index=True,
         sa_type=UuidChar,
     )
@@ -498,10 +566,14 @@ class AssistModelConfig(SQLModel, table=True):
     )
 
 
-class Preference(SQLModel, table=True):
+class Preference(TenantMixin, table=True):
     """per-user 偏好（R7）；管理员行的 data 含 ``workspace`` 键（工作区名称/URL，单例语义）。"""
 
     __tablename__ = "preference"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_preference_tenant_id"),
+        UniqueConstraint("tenant_id", "user_id", name="uq_preference_tenant_user"),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -511,15 +583,13 @@ class Preference(SQLModel, table=True):
     user_id: uuid.UUID = Field(
         foreign_key="user.id",
         ondelete="CASCADE",
-        unique=True,
-        index=True,
         sa_type=UuidChar,
     )
     data: dict[str, Any] = Field(sa_column=_json_object_column())
 
 
 class User(SQLModel, table=True):
-    """管理员账号（R12：单账号体系；PR-3 落登录/登出/改密与会话 Cookie）。"""
+    """全局身份账号（R12：单账号体系；跨租户唯一 username，业务镜像行）。"""
 
     __tablename__ = "user"
 
@@ -530,16 +600,9 @@ class User(SQLModel, table=True):
     )
     username: str = Field(unique=True, index=True, max_length=255)
     hashed_password: str = Field(max_length=255)
-    owner_member_id: uuid.UUID | None = Field(
-        default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
-        unique=True,
-        sa_type=UuidChar,
-    )
 
 
-class Subtask(SQLModel, table=True):
+class Subtask(TenantMixin, table=True):
     """子任务清单项（轻量实体：无任务 key 与 status；经 ``task_subtask_link`` 唯一挂到一个父任务）。
 
     原型语义（``subtasks.js``）：清单项仅 title/done/assignee/due/note，
@@ -547,6 +610,7 @@ class Subtask(SQLModel, table=True):
     """
 
     __tablename__ = "subtask"
+    __table_args__ = (UniqueConstraint("tenant_id", "id", name="uq_subtask_tenant_id"),)
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -566,73 +630,112 @@ class Subtask(SQLModel, table=True):
     due: date | None = Field(default=None)
 
 
-class ProjectMemberLink(SQLModel, table=True):
-    """项目成员关联表（多对多）。"""
+class ProjectMemberLink(TenantMixin, table=True):
+    """项目成员关联表（多对多）；主键含 tenant_id，跨租户引用由复合外键拒绝。"""
 
     __tablename__ = "project_member_link"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="CASCADE",
+            name="fk_project_member_link_tenant_project",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "member_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="CASCADE",
+            name="fk_project_member_link_tenant_member",
+        ),
+    )
 
+    tenant_id: uuid.UUID | None = Field(
+        default=None, primary_key=True, index=True, sa_type=UuidChar
+    )
     project_id: uuid.UUID = Field(
-        foreign_key="project.id",
-        ondelete="CASCADE",
         primary_key=True,
         sa_type=UuidChar,
     )
     member_id: uuid.UUID = Field(
-        foreign_key="member.id",
-        ondelete="CASCADE",
         primary_key=True,
         sa_type=UuidChar,
     )
 
 
-class TaskDepLink(SQLModel, table=True):
+class TaskDepLink(TenantMixin, table=True):
     """任务依赖关联表：``task`` 依赖 ``depends_on_task``。"""
 
     __tablename__ = "task_dep_link"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "task_id"],
+            ["task.tenant_id", "task.id"],
+            ondelete="CASCADE",
+            name="fk_task_dep_link_tenant_task",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "depends_on_task_id"],
+            ["task.tenant_id", "task.id"],
+            ondelete="CASCADE",
+            name="fk_task_dep_link_tenant_dep",
+        ),
+    )
 
+    tenant_id: uuid.UUID | None = Field(
+        default=None, primary_key=True, index=True, sa_type=UuidChar
+    )
     task_id: uuid.UUID = Field(
-        foreign_key="task.id",
-        ondelete="CASCADE",
         primary_key=True,
         sa_type=UuidChar,
     )
     depends_on_task_id: uuid.UUID = Field(
-        foreign_key="task.id",
-        ondelete="CASCADE",
         primary_key=True,
         sa_type=UuidChar,
     )
 
 
-class TaskSubtaskLink(SQLModel, table=True):
+class TaskSubtaskLink(TenantMixin, table=True):
     """父任务 ↔ 子任务关联表；``order`` 用 Float8 分数插值保留清单顺序。
 
-    ``subtask_id`` 唯一：一个子任务只挂一个父任务（原型清单项为任务内嵌对象）。
+    ``subtask_id`` 在租户内唯一：一个子任务只挂一个父任务（原型清单项为任务内嵌对象）。
     删除任务时关联行随任务级联；子任务行由写路径同步删除（PR-4，删除确认文案即含
     「its subtasks」）。
     """
 
     __tablename__ = "task_subtask_link"
     __table_args__ = (
-        UniqueConstraint("subtask_id", name="uq_task_subtask_link_subtask"),
+        UniqueConstraint(
+            "tenant_id", "subtask_id", name="uq_task_subtask_link_tenant_subtask"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "parent_task_id"],
+            ["task.tenant_id", "task.id"],
+            ondelete="CASCADE",
+            name="fk_task_subtask_link_tenant_parent",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "subtask_id"],
+            ["subtask.tenant_id", "subtask.id"],
+            ondelete="CASCADE",
+            name="fk_task_subtask_link_tenant_subtask",
+        ),
     )
 
+    tenant_id: uuid.UUID | None = Field(
+        default=None, primary_key=True, index=True, sa_type=UuidChar
+    )
     parent_task_id: uuid.UUID = Field(
-        foreign_key="task.id",
-        ondelete="CASCADE",
         primary_key=True,
         sa_type=UuidChar,
     )
     subtask_id: uuid.UUID = Field(
-        foreign_key="subtask.id",
-        ondelete="CASCADE",
         primary_key=True,
         sa_type=UuidChar,
     )
     order: float = Field(sa_column=Column(Double, nullable=False, default=0))
 
 
-class ProjectCreationIntent(SQLModel, table=True):
+class ProjectCreationIntent(TenantMixin, table=True):
     """Account-owned durable creation result; identifiers are never recycled."""
 
     __tablename__ = "project_creation_intent"
@@ -643,6 +746,9 @@ class ProjectCreationIntent(SQLModel, table=True):
             "OR (state <> 'succeeded' AND original_project_id IS NULL)"
         ),
         # MySQL rejects CHECK on project_id with ON DELETE SET NULL FK; app enforces.
+    )
+    tenant_id: uuid.UUID | None = Field(
+        default=None, primary_key=True, index=True, sa_type=UuidChar
     )
     user_id: uuid.UUID = Field(
         primary_key=True,

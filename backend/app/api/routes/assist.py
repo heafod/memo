@@ -55,4 +55,4 @@ def post_assist_diagnose(
     current_user: CurrentUser,
 ) -> AssistDiagnoseResponse:
     """项目/任务/工作台诊断（IA-AC3）：只读有据，不写库。"""
-    return assist.diagnose(session, current_user, payload)
+    return assist.diagnose(session, current_user.member_id, payload)

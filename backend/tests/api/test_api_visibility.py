@@ -52,6 +52,7 @@ from tests.api.test_snapshot_visibility import (
     _project_id,
     _snap,
 )
+from tests.multitenant import tenant_session
 
 ARCHIVED = {"detail": "项目已归档，无法修改"}
 
@@ -88,7 +89,7 @@ def _upload(
 
 def _set_archived(project_id: uuid.UUID, archived: bool) -> None:
     """直接写库切换归档（CP 不可见，经接口改不动）。"""
-    with Session(engine) as session:
+    with tenant_session() as session:
         session.exec(  # type: ignore[call-overload]
             update(Project)
             .where(col(Project.id) == project_id)
@@ -98,7 +99,7 @@ def _set_archived(project_id: uuid.UUID, archived: bool) -> None:
 
 
 def _is_archived(project_id: uuid.UUID) -> bool:
-    with Session(engine) as session:
+    with tenant_session() as session:
         project = session.get(Project, project_id)
         assert project is not None
         return project.archived
@@ -324,7 +325,7 @@ def test_ac3_hidden_paths_identical_to_missing(
     ids = {**cp, "project": str(_project_id("CP"))}
     _assert_paths_like_missing(authed_client, ids)
     # 什么都没改动：子实体仍在库里
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert session.get(Task, uuid.UUID(cp["tasks"])) is not None
         assert session.get(Comment, uuid.UUID(cp["comments"])) is not None
         notif = session.get(Notif, uuid.UUID(cp["notifs"]))
@@ -378,7 +379,7 @@ def test_hidden_and_archived_treated_as_hidden(
 def _lch_rows(ids: dict[str, str]) -> dict[str, Any]:
     """LCH 相关行的库内快照，用于「数据库里的数据不变」。"""
     lch_id = _project_id("LCH")
-    with Session(engine) as session:
+    with tenant_session() as session:
         project = session.get(Project, lch_id)
         assert project is not None
         tasks = session.exec(select(Task).where(Task.project_id == lch_id)).all()
@@ -461,7 +462,7 @@ def test_ac4_archived_writes_rejected(
             assert r.json() == ARCHIVED
         assert _lch_rows(lch) == before
         # web_task 未被移进 LCH
-        with Session(engine) as session:
+        with tenant_session() as session:
             moved = session.get(Task, uuid.UUID(web_task["id"]))
             assert moved is not None and str(moved.project_id) == web_task["project_id"]
         # 只读下载照常
@@ -482,7 +483,7 @@ def test_ac4_archived_writes_rejected(
         _set_archived(_project_id("LCH"), False)
         authed_client.patch(f"/api/tasks/{web_task['id']}", json={"dep_ids": []})
         authed_client.delete(f"/api/events/{free_event}")
-        with Session(engine) as session:
+        with tenant_session() as session:
             row = session.get(File, uuid.UUID(file_id))
             if row is not None:
                 session.delete(row)
@@ -539,7 +540,7 @@ def _build_project(client: TestClient, me: uuid.UUID) -> dict[str, Any]:
         "/api/saved-views", json={"project_id": pid, "name": "视图", "layout": "list"}
     )
     assert view.status_code == 201, view.text
-    with Session(engine) as session:
+    with tenant_session() as session:
         subtask = Subtask(title="子任务")
         session.add(subtask)
         session.flush()
@@ -571,7 +572,7 @@ def _build_project(client: TestClient, me: uuid.UUID) -> dict[str, Any]:
 
 
 def _null_project_events() -> int:
-    with Session(engine) as session:
+    with tenant_session() as session:
         return len(
             session.exec(select(Event).where(col(Event.project_id).is_(None))).all()
         )
@@ -608,7 +609,7 @@ def test_ac5_delete_project_leaves_no_children(
     assert _null_project_events() == null_events_before  # 日历不多出「无项目」事件
 
     p, t = uuid.UUID(pid), uuid.UUID(ids["tasks"])
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert session.get(Project, p) is None
         assert session.get(Task, t) is None
         assert session.get(Subtask, uuid.UUID(ids["subtasks"])) is None
@@ -652,7 +653,7 @@ def test_ac6_read_all_only_listed(
 ) -> None:  # R24
     me = _me(authed_client)
     # 一条可见、未读的通知作为对照
-    with Session(engine) as session:
+    with tenant_session() as session:
         visible = Notif(
             type="system",
             project_id=_project_id("WEB"),
@@ -669,14 +670,14 @@ def test_ac6_read_all_only_listed(
         r = authed_client.post("/api/notifs/read-all")
         assert r.status_code == 200, r.text
         assert r.json() == {"updated": len(unread_listed)}
-        with Session(engine) as session:
+        with tenant_session() as session:
             for nid in (cp["notifs"], lch_archived["notifs"]):
                 row = session.get(Notif, uuid.UUID(nid))
                 assert row is not None and row.read is False
             row = session.get(Notif, visible_id)
             assert row is not None and row.read is True
     finally:
-        with Session(engine) as session:
+        with tenant_session() as session:
             session.exec(  # type: ignore[call-overload]
                 update(Notif)
                 .where(col(Notif.id).in_([uuid.UUID(i) for i in unread_listed]))

@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from sqlmodel import Session, select
 
 from app import visibility
-from app.models import AssistModelConfig, Project, Task, User, get_datetime_utc
+from app.models import AssistModelConfig, Project, Task, get_datetime_utc
 from app.schemas import (
     AssistDiagnoseRequest,
     AssistDiagnoseResponse,
@@ -220,7 +220,9 @@ def normalize(
     return AssistNormalizeResponse(suggestion=suggestion)
 
 
-def _project_facts(session: Session, user: User, project: Project) -> list[str]:
+def _project_facts(
+    session: Session, member_id: uuid.UUID | None, project: Project
+) -> list[str]:
     facts: list[str] = []
     today = date.today()
     label = f"项目「{project.name}」"
@@ -237,7 +239,7 @@ def _project_facts(session: Session, user: User, project: Project) -> list[str]:
     tasks = [
         t
         for t in session.exec(select(Task).where(Task.project_id == project.id)).all()
-        if visibility.visible_task(session, user, t.id) is not None
+        if visibility.visible_task(session, member_id, t.id) is not None
     ]
     open_tasks = [t for t in tasks if t.status != "done"]
     overdue = [t for t in open_tasks if t.due and t.due < today]
@@ -256,11 +258,11 @@ def _project_facts(session: Session, user: User, project: Project) -> list[str]:
     return facts
 
 
-def _task_facts(session: Session, user: User, task: Task) -> list[str]:
+def _task_facts(session: Session, member_id: uuid.UUID | None, task: Task) -> list[str]:
     facts: list[str] = []
     today = date.today()
     label = f"任务「{task.title}」"
-    project = visibility.visible_project(session, user, task.project_id)
+    project = visibility.visible_project(session, member_id, task.project_id)
     if project is not None:
         facts.append(f"{label}属于可见项目「{project.name}」。")
     if task.assignee_id is None:
@@ -278,10 +280,10 @@ def _task_facts(session: Session, user: User, task: Task) -> list[str]:
     return facts
 
 
-def _workbench_facts(session: Session, user: User) -> list[str]:
+def _workbench_facts(session: Session, member_id: uuid.UUID | None) -> list[str]:
     facts: list[str] = []
     today = date.today()
-    withheld = visibility.withheld_project_ids(session, user)
+    withheld = visibility.withheld_project_ids(session, member_id)
     projects = [
         p
         for p in session.exec(select(Project)).all()
@@ -313,30 +315,30 @@ def _workbench_facts(session: Session, user: User) -> list[str]:
 
 
 def diagnose(
-    session: Session, user: User, payload: AssistDiagnoseRequest
+    session: Session, member_id: uuid.UUID | None, payload: AssistDiagnoseRequest
 ) -> AssistDiagnoseResponse:
     facts: list[str] = []
     if payload.scope == "project":
         if payload.project_id is None:
             raise HTTPException(status_code=422, detail="须指定项目")
-        project = visibility.visible_project(session, user, payload.project_id)
+        project = visibility.visible_project(session, member_id, payload.project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="项目不存在")
-        facts = _project_facts(session, user, project)
+        facts = _project_facts(session, member_id, project)
         if not facts:
             facts = [f"项目「{project.name}」当前未见明显管理或完成阻碍。"]
     elif payload.scope == "task":
         if payload.task_id is None:
             raise HTTPException(status_code=422, detail="须指定任务")
-        found = visibility.visible_task(session, user, payload.task_id)
+        found = visibility.visible_task(session, member_id, payload.task_id)
         if found is None:
             raise HTTPException(status_code=404, detail="任务不存在")
         task, _project = found
-        facts = _task_facts(session, user, task)
+        facts = _task_facts(session, member_id, task)
         if not facts:
             facts = [f"任务「{task.title}」当前未见明显问题。"]
     else:
-        facts = _workbench_facts(session, user)
+        facts = _workbench_facts(session, member_id)
 
     config = require_configured(session)
     system = (

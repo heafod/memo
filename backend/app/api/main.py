@@ -7,6 +7,7 @@ from app.api.routes import (
     files,
     members,
     notifs,
+    platform,
     preferences,
     project_creations,
     projects,
@@ -15,6 +16,7 @@ from app.api.routes import (
     subtasks,
     tasks,
     teams,
+    tenants,
 )
 
 # 领域路由（auth、snapshot、tasks、projects、members、teams、comments、activity、
@@ -36,3 +38,5 @@ api_router.include_router(events.router)
 api_router.include_router(saved_views.router)
 api_router.include_router(files.router)
 api_router.include_router(assist.router)
+api_router.include_router(tenants.router)
+api_router.include_router(platform.router)

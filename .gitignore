@@ -9,3 +9,4 @@ htmlcov/
 .ruff_cache/
 .mypy_cache/
 .pytest_cache/
+/migration-abort.json

@@ -29,18 +29,9 @@ def authenticate(session: Session, username: str, password: str) -> User | None:
     return user if verified else None
 
 
-def create_user(
-    session: Session,
-    username: str,
-    password: str,
-    owner_member_id: uuid.UUID | None = None,
-) -> User:
-    """创建管理员账号（R12）；用户名重复时由唯一约束报错（调用方先查）。"""
-    user = User(
-        username=username,
-        hashed_password=get_password_hash(password),
-        owner_member_id=owner_member_id,
-    )
+def create_user(session: Session, username: str, password: str) -> User:
+    """创建全局账号（R12）；用户名重复时由唯一约束报错（调用方先查）。"""
+    user = User(username=username, hashed_password=get_password_hash(password))
     session.add(user)
     session.commit()
     session.refresh(user)

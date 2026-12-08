@@ -6,8 +6,9 @@
     python -m app.control.migrate restore <file>
 
 ``backup`` 在 ``bootstrap_default_tenant`` 把业务库密码改为哨兵值之前保存
-``user`` 表的 id / username / hashed_password / owner_member_id；``restore``
-把这三列写回既有 user 行，用于回滚到旧认证代码。
+``user`` 表的 id / username / hashed_password；``restore`` 把密码哈希写回既有
+user 行，用于回滚到旧认证代码。``owner_member_id`` 已在行级隔离第三刀删除，
+当前成员一律取 ``tenant_membership.member_id``。
 """
 
 from __future__ import annotations
@@ -33,11 +34,6 @@ def backup_users(path: Path) -> int:
                 "id": str(user.id),
                 "username": user.username,
                 "hashed_password": user.hashed_password,
-                "owner_member_id": (
-                    str(user.owner_member_id)
-                    if user.owner_member_id is not None
-                    else None
-                ),
             }
             for user in session.exec(select(User)).all()
         ]
@@ -54,11 +50,6 @@ def restore_users(path: Path) -> int:
             if user is None:
                 raise RuntimeError(f"备份中的账号不存在：{row['username']!r}")
             user.hashed_password = row["hashed_password"]
-            user.owner_member_id = (
-                uuid.UUID(row["owner_member_id"])
-                if row["owner_member_id"] is not None
-                else None
-            )
             session.add(user)
         session.commit()
     return len(rows)

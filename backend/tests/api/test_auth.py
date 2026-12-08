@@ -25,6 +25,7 @@ from app.core.config import settings
 from app.core.db import engine
 from app.core.security import SESSION_COOKIE_NAME
 from app.main import app
+from tests.multitenant import tenant_session
 
 ORIGINAL_PASSWORD = settings.FIRST_SUPERUSER_PASSWORD
 
@@ -68,7 +69,7 @@ def _reset_password_in_db(
     会话级 ``authed_client`` 的 Cookie 早于本用例签发，故复位时一并恢复版本，
     避免跨用例 401 级联。
     """
-    with Session(engine) as session:
+    with tenant_session() as session:
         user = crud.get_user_by_username(session, settings.FIRST_SUPERUSER)
         assert user is not None
         crud.update_password(session, user, password)

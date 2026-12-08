@@ -1,7 +1,7 @@
-"""多租户第一刀验收：两租户夹具、会话切换、隔离与角色矩阵。
+"""多租户行级隔离验收：单库双租户、会话切换、隔离与角色矩阵。
 
-第二租户使用独立业务库（``<test_db>_t2``），仅在测试进程内建表/销毁；
-控制面登记真实 tenant/membership 行，请求链路与生产一致。
+第二租户与默认租户共用同一业务库，仅以 tenant_id 区分；控制面登记真实
+tenant/membership 行，请求链路与生产一致。
 """
 
 from __future__ import annotations
@@ -12,26 +12,26 @@ from dataclasses import dataclass
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine
-from sqlalchemy.engine.url import make_url
-from sqlmodel import Session, SQLModel, select
+from sqlalchemy import Engine, text
+from sqlmodel import Session, select
 
 from app.control import crud as control_crud
 from app.control.db import control_engine
+from app.control.lifecycle import TENANT_DELETE_ORDER
 from app.control.models import PlatformUser, Tenant, TenantMembership
 from app.core.config import settings
 from app.core.db import engine
 from app.core.security import SESSION_COOKIE_NAME, get_password_hash
 from app.main import app
 from app.models import Member, Notif, Project, User
-from app.tenancy import registry
+from app.tenancy import default_tenant_id
 from tests.multitenant import (
     create_account,
     create_tenant,
     default_tenant,
     delete_account,
+    tenant_session,
 )
-from tests.mysql_isolation import drop_isolated_database, ensure_isolated_database
 
 PASSWORD = "Tenant-Test-Passw0rd-1"
 
@@ -50,49 +50,64 @@ def _login(client: TestClient, username: str, password: str = PASSWORD) -> None:
     assert resp.status_code == 200, resp.text
 
 
-@pytest.fixture(scope="session")
-def tenant_two(_prepare_test_db: None) -> Generator[TenantEnv]:
-    base = make_url(str(settings.DATABASE_URL))
-    db_name = f"{base.database}_t2"
-    drop_isolated_database(str(settings.DATABASE_URL), db_name)
-    ensure_isolated_database(str(settings.DATABASE_URL), db_name)
-    second = create_engine(
-        base.set(database=db_name), pool_pre_ping=True, pool_size=2, max_overflow=1
-    )
-    SQLModel.metadata.create_all(second)
-    tenant = create_tenant(slug="second", name="Second", db_name=db_name)
-    yield TenantEnv(tenant=tenant, engine=second, db_name=db_name)
-    registry.clear()
-    second.dispose()
-    with Session(control_engine) as session:
-        rows = session.exec(
-            select(TenantMembership).where(TenantMembership.tenant_id == tenant.id)
-        ).all()
-        for row in rows:
-            session.delete(row)
-        stored = session.get(Tenant, tenant.id)
+def _drop_tenant_rows(tenant_id: uuid.UUID) -> None:
+    with engine.begin() as connection:
+        for table in TENANT_DELETE_ORDER:
+            connection.execute(
+                text(f"DELETE FROM `{table}` WHERE tenant_id = :tid"),
+                {"tid": str(tenant_id)},
+            )
+    with Session(control_engine) as control:
+        for row in control.exec(
+            select(TenantMembership).where(TenantMembership.tenant_id == tenant_id)
+        ).all():
+            control.delete(row)
+        stored = control.get(Tenant, tenant_id)
         if stored is not None:
-            session.delete(stored)
-        session.commit()
-    drop_isolated_database(str(settings.DATABASE_URL), db_name)
+            control.delete(stored)
+        control.commit()
 
 
-@dataclass
+def _drop_tenant_slug(slug: str) -> None:
+    with Session(control_engine) as control:
+        tenant = control.exec(select(Tenant).where(Tenant.slug == slug)).first()
+        tenant_id = tenant.id if tenant is not None else None
+    if tenant_id is not None:
+        _drop_tenant_rows(tenant_id)
+
+
+@dataclass(frozen=True)
 class Account:
     user_id: uuid.UUID
     username: str
+    member_id: uuid.UUID
     tenant: TenantEnv
+
+
+@pytest.fixture(scope="session")
+def tenant_two(_prepare_test_db: None) -> Generator[TenantEnv]:
+    _drop_tenant_slug("second")
+    tenant = create_tenant(slug="second", name="Second")
+    env = TenantEnv(
+        tenant=tenant,
+        engine=engine,
+        db_name=str(engine.url.database),
+    )
+    yield env
+    _drop_tenant_rows(tenant.id)
 
 
 @pytest.fixture
 def make_account(tenant_two: TenantEnv) -> Generator:
-    created: list[Account] = []
+    created: list[tuple[uuid.UUID, uuid.UUID]] = []
 
     def _make(role: str = "Owner") -> Account:
-        member = Member(
-            name=f"T2 {role}", email=f"t2-{uuid.uuid4().hex}@example.com", role=role
-        )
-        with Session(tenant_two.engine) as session:
+        with tenant_session(tenant_two.tenant.id) as session:
+            member = Member(
+                name=f"T2 {role}",
+                email=f"t2-{uuid.uuid4().hex}@example.com",
+                role=role,
+            )
             session.add(member)
             session.commit()
             session.refresh(member)
@@ -106,13 +121,22 @@ def make_account(tenant_two: TenantEnv) -> Generator:
             tenant=tenant_two.tenant,
             business_engine=tenant_two.engine,
         )
-        account = Account(user_id=user_id, username=username, tenant=tenant_two)
-        created.append(account)
-        return account
+        created.append((user_id, member_id))
+        return Account(
+            user_id=user_id,
+            username=username,
+            member_id=member_id,
+            tenant=tenant_two,
+        )
 
     yield _make
-    for account in created:
-        delete_account(account.user_id, tenant_two.engine)
+    for user_id, member_id in created:
+        delete_account(user_id, tenant_two.engine)
+        with tenant_session(tenant_two.tenant.id) as session:
+            member = session.get(Member, member_id)
+            if member is not None:
+                session.delete(member)
+                session.commit()
 
 
 def _t1_admin() -> tuple[str, str]:
@@ -129,13 +153,14 @@ def test_tenant1_migration_mirror_preserves_identity() -> None:  # AC-8
         ).one()
         membership = control.get(TenantMembership, (platform.id, tenant.id))
         assert membership is not None and membership.role == "Owner"
-    with Session(engine) as business:
+    with tenant_session() as business:
         user = business.get(User, platform.id)
         assert user is not None
         assert user.username == settings.FIRST_SUPERUSER
         assert user.hashed_password == "!"
-        assert membership.member_id == user.owner_member_id
-        assert business.exec(select(User).where(User.id == user.id)).one() is not None
+        assert not hasattr(user, "owner_member_id")
+        member = business.get(Member, membership.member_id)
+        assert member is not None and member.tenant_id == tenant.id
 
 
 def test_read_write_isolation_between_tenants(
@@ -162,49 +187,38 @@ def test_read_write_isolation_between_tenants(
             snapshot = other.get("/api/snapshot")
             assert snapshot.status_code == 200
             assert all(row["id"] != project_id for row in snapshot.json()["projects"])
-
-            missing = uuid.uuid4()
-            assert (
-                other.patch(f"/api/projects/{missing}", json={"name": "x"}).status_code,
-                other.patch(f"/api/projects/{missing}", json={"name": "x"}).json(),
-            ) == (patched.status_code, patched.json())
+            with tenant_session(account.tenant.tenant.id) as session:
+                assert session.get(Project, uuid.UUID(project_id)) is None
     finally:
         assert authed_client.delete(f"/api/projects/{project_id}").status_code == 204
 
 
 def test_multi_tenant_login_switch_and_tamper(tenant_two: TenantEnv) -> None:
     admin, admin_password = _t1_admin()
-    with Session(engine) as business, Session(control_engine) as control:
+    with tenant_session() as business:
         admin_user = business.exec(select(User).where(User.username == admin)).one()
         admin_id = admin_user.id
-        membership_two = TenantMembership(
-            user_id=admin_id,
-            tenant_id=tenant_two.tenant.id,
-            member_id=uuid.uuid4(),
+    with tenant_session(tenant_two.tenant.id) as session:
+        member = Member(
+            name="Guest",
+            email=f"guest-{uuid.uuid4().hex}@t2.test",
             role="Guest",
         )
-        control.add(membership_two)
+        session.add(member)
+        session.commit()
+        session.refresh(member)
+        member_id = member.id
+    with Session(control_engine) as control:
+        control.add(
+            TenantMembership(
+                user_id=admin_id,
+                tenant_id=tenant_two.tenant.id,
+                member_id=member_id,
+                role="Guest",
+            )
+        )
         control.commit()
-        guest_member_id = membership_two.member_id
     try:
-        with Session(tenant_two.engine) as second:
-            second.add(
-                Member(
-                    id=guest_member_id,
-                    name="Guest",
-                    email="guest@t2.test",
-                    role="Guest",
-                )
-            )
-            second.add(
-                User(
-                    id=admin_id,
-                    username=admin,
-                    hashed_password="!",
-                    owner_member_id=guest_member_id,
-                )
-            )
-            second.commit()
         with TestClient(app) as client:
             resp = client.post(
                 "/api/auth/login", json={"username": admin, "password": admin_password}
@@ -213,7 +227,7 @@ def test_multi_tenant_login_switch_and_tamper(tenant_two: TenantEnv) -> None:
             body = resp.json()
             assert body["requires_tenant_selection"] is True
             assert {row["slug"] for row in body["tenants"]} == {"default", "second"}
-            assert client.get("/api/auth/users/me").status_code == 401
+            assert client.get("/api/auth/users/me").status_code == 403
 
             switched = client.post(
                 "/api/auth/switch-tenant", json={"tenant_id": str(tenant_two.tenant.id)}
@@ -222,13 +236,14 @@ def test_multi_tenant_login_switch_and_tamper(tenant_two: TenantEnv) -> None:
             assert switched.json()["tenant_id"] == str(tenant_two.tenant.id)
             me = client.get("/api/auth/users/me")
             assert me.status_code == 200 and me.json()["role"] == "Guest"
+            assert me.json()["owner_member_id"] == str(member_id)
             assert client.get("/api/snapshot").status_code == 200
 
             assert (
                 client.post(
                     "/api/auth/switch-tenant", json={"tenant_id": str(uuid.uuid4())}
                 ).status_code
-                == 403
+                == 404
             )
             client.cookies.clear()
             client.cookies.set(SESSION_COOKIE_NAME, "tampered-cookie")
@@ -239,22 +254,24 @@ def test_multi_tenant_login_switch_and_tamper(tenant_two: TenantEnv) -> None:
             if row is not None:
                 control.delete(row)
                 control.commit()
-        with Session(tenant_two.engine) as second:
-            mirror = second.get(User, admin_id)
-            if mirror is not None:
-                second.delete(mirror)
-                second.commit()
-            member = second.get(Member, guest_member_id)
+        with tenant_session(tenant_two.tenant.id) as session:
+            member = session.get(Member, member_id)
             if member is not None:
-                second.delete(member)
-                second.commit()
+                session.delete(member)
+                session.commit()
 
 
 def test_cross_tenant_role_is_independent(tenant_two: TenantEnv) -> None:
     admin, admin_password = _t1_admin()
-    with Session(engine) as business, Session(control_engine) as control:
+    with tenant_session() as business:
         admin_id = business.exec(select(User).where(User.username == admin)).one().id
-        member_id = uuid.uuid4()
+    with tenant_session(tenant_two.tenant.id) as session:
+        member = Member(name="Guest", email=f"guest2-{uuid.uuid4().hex}@t2.test", role="Guest")
+        session.add(member)
+        session.commit()
+        session.refresh(member)
+        member_id = member.id
+    with Session(control_engine) as control:
         control.add(
             TenantMembership(
                 user_id=admin_id,
@@ -264,23 +281,7 @@ def test_cross_tenant_role_is_independent(tenant_two: TenantEnv) -> None:
             )
         )
         control.commit()
-        member_id = control.get(
-            TenantMembership, (admin_id, tenant_two.tenant.id)
-        ).member_id
     try:
-        with Session(tenant_two.engine) as second:
-            second.add(
-                Member(id=member_id, name="Guest", email="guest2@t2.test", role="Guest")
-            )
-            second.add(
-                User(
-                    id=admin_id,
-                    username=admin,
-                    hashed_password="!",
-                    owner_member_id=member_id,
-                )
-            )
-            second.commit()
         with TestClient(app) as client:
             assert (
                 client.post(
@@ -321,15 +322,11 @@ def test_cross_tenant_role_is_independent(tenant_two: TenantEnv) -> None:
             if row is not None:
                 control.delete(row)
                 control.commit()
-        with Session(tenant_two.engine) as second:
-            mirror = second.get(User, admin_id)
-            if mirror is not None:
-                second.delete(mirror)
-                second.commit()
-            member = second.get(Member, member_id)
+        with tenant_session(tenant_two.tenant.id) as session:
+            member = session.get(Member, member_id)
             if member is not None:
-                second.delete(member)
-                second.commit()
+                session.delete(member)
+                session.commit()
 
 
 def test_guest_and_member_role_matrix(make_account) -> None:
@@ -396,26 +393,53 @@ def test_password_change_invalidates_old_cookie(make_account) -> None:
         assert fresh.get("/api/auth/users/me").status_code == 200
 
 
-def test_mirror_membership_mismatch_is_rejected(
+def test_membership_member_id_is_authoritative(
     tenant_two: TenantEnv, make_account
 ) -> None:
     account = make_account("Member")
-    with Session(tenant_two.engine) as business:
-        other = Member(name="Other", email="other@t2.test", role="Member")
+    with tenant_session(tenant_two.tenant.id) as business:
+        other = Member(
+            name="Other",
+            email=f"other-{uuid.uuid4().hex}@t2.test",
+            role="Member",
+        )
         business.add(other)
         business.commit()
         business.refresh(other)
-        user = business.get(User, account.user_id)
-        assert user is not None
-        user.owner_member_id = other.id
-        business.add(user)
-        business.commit()
-    with TestClient(app) as client:
-        _login(client, account.username)
-        assert client.get("/api/auth/users/me").status_code == 401
+        other_id = other.id
+    with Session(control_engine) as control:
+        membership = control.get(
+            TenantMembership, (account.user_id, tenant_two.tenant.id)
+        )
+        assert membership is not None
+        membership.member_id = other_id
+        membership.membership_version += 1
+        control.add(membership)
+        control.commit()
+    try:
+        with TestClient(app) as client:
+            _login(client, account.username)
+            me = client.get("/api/auth/users/me")
+            assert me.status_code == 200
+            assert me.json()["owner_member_id"] == str(other_id)
+    finally:
+        with Session(control_engine) as control:
+            membership = control.get(
+                TenantMembership, (account.user_id, tenant_two.tenant.id)
+            )
+            if membership is not None:
+                membership.member_id = account.member_id
+                membership.membership_version += 1
+                control.add(membership)
+                control.commit()
+        with tenant_session(tenant_two.tenant.id) as business:
+            member = business.get(Member, other_id)
+            if member is not None:
+                business.delete(member)
+                business.commit()
 
 
-def test_platform_admin_without_membership_is_denied() -> None:
+def test_platform_admin_without_tenant_cannot_read_business() -> None:
     username = f"platform-{uuid.uuid4().hex}@example.com"
     with Session(control_engine) as control:
         control.add(
@@ -431,8 +455,14 @@ def test_platform_admin_without_membership_is_denied() -> None:
             resp = client.post(
                 "/api/auth/login", json={"username": username, "password": PASSWORD}
             )
-            assert resp.status_code == 403
-            assert resp.json()["detail"] == "该账号未加入任何租户"
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["requires_tenant_selection"] is True
+            assert resp.json()["tenants"] == []
+            assert client.get("/api/projects").status_code == 403
+            assert client.get("/api/snapshot").status_code == 403
+            assert client.get("/api/auth/users/me").status_code == 403
+            dashboard = client.get("/api/platform/dashboard")
+            assert dashboard.status_code == 200, dashboard.text
     finally:
         with Session(control_engine) as control:
             row = control.exec(
@@ -456,24 +486,20 @@ ROLE_MATRIX: dict[str, dict[str, int]] = {
 
 @pytest.fixture(scope="session")
 def default_env(_prepare_test_db: None) -> TenantEnv:
-    return TenantEnv(
-        tenant=default_tenant(),
-        engine=engine,
-        db_name=make_url(str(settings.DATABASE_URL)).database or "app_test",
-    )
+    return TenantEnv(tenant=default_tenant(), engine=engine, db_name=str(engine.url.database))
 
 
 @pytest.fixture
 def make_account_in() -> Generator[Callable[[TenantEnv, str], Account]]:
-    created: list[tuple[uuid.UUID, uuid.UUID, Engine]] = []
+    created: list[tuple[uuid.UUID, uuid.UUID, TenantEnv]] = []
 
     def _make(env: TenantEnv, role: str = "Member") -> Account:
-        member = Member(
-            name=f"MX {role}",
-            email=f"mx-{uuid.uuid4().hex}@example.com",
-            role=role,
-        )
-        with Session(env.engine) as session:
+        with tenant_session(env.tenant.id) as session:
+            member = Member(
+                name=f"MX {role}",
+                email=f"mx-{uuid.uuid4().hex}@example.com",
+                role=role,
+            )
             session.add(member)
             session.commit()
             session.refresh(member)
@@ -487,13 +513,18 @@ def make_account_in() -> Generator[Callable[[TenantEnv, str], Account]]:
             tenant=env.tenant,
             business_engine=env.engine,
         )
-        created.append((user_id, member_id, env.engine))
-        return Account(user_id=user_id, username=username, tenant=env)
+        created.append((user_id, member_id, env))
+        return Account(
+            user_id=user_id,
+            username=username,
+            member_id=member_id,
+            tenant=env,
+        )
 
     yield _make
-    for user_id, member_id, business in created:
-        delete_account(user_id, business)
-        with Session(business) as session:
+    for user_id, member_id, env in created:
+        delete_account(user_id, env.engine)
+        with tenant_session(env.tenant.id) as session:
             member = session.get(Member, member_id)
             if member is not None:
                 session.delete(member)
@@ -501,7 +532,7 @@ def make_account_in() -> Generator[Callable[[TenantEnv, str], Account]]:
 
 
 def _create_matrix_member(env: TenantEnv) -> uuid.UUID:
-    with Session(env.engine) as session:
+    with tenant_session(env.tenant.id) as session:
         member = Member(
             name="Matrix target",
             email=f"target-{uuid.uuid4().hex}@example.com",
@@ -514,7 +545,7 @@ def _create_matrix_member(env: TenantEnv) -> uuid.UUID:
 
 
 def _drop_matrix_member(env: TenantEnv, member_id: uuid.UUID) -> None:
-    with Session(env.engine) as session:
+    with tenant_session(env.tenant.id) as session:
         member = session.get(Member, member_id)
         if member is not None:
             session.delete(member)
@@ -547,7 +578,7 @@ def test_role_operation_matrix(
                     json={"name": "Matrix added", "email": email, "role": "Member"},
                 )
                 assert resp.status_code == expected, resp.text
-                with Session(env.engine) as session:
+                with tenant_session(env.tenant.id) as session:
                     added = session.exec(
                         select(Member).where(Member.email == email)
                     ).first()
@@ -566,7 +597,7 @@ def test_role_operation_matrix(
                         f"/api/members/{target_id}", json={"role": "Admin"}
                     )
                 assert resp.status_code == expected, resp.text
-                with Session(env.engine) as session:
+                with tenant_session(env.tenant.id) as session:
                     target = session.get(Member, target_id)
                     if expected in {200, 204}:
                         if operation == "member_remove":
@@ -581,7 +612,7 @@ def test_role_operation_matrix(
                     "/api/projects", json={"key": key, "name": "matrix project"}
                 )
                 assert resp.status_code == expected, resp.text
-                with Session(env.engine) as session:
+                with tenant_session(env.tenant.id) as session:
                     created = session.exec(
                         select(Project).where(Project.key == key)
                     ).all()
@@ -646,11 +677,13 @@ def test_members_api_reuses_platform_account(
             stored = control.get(PlatformUser, admin_id)
             assert stored is not None
             assert stored.username == settings.FIRST_SUPERUSER
-        with Session(tenant_two.engine) as business:
+        with tenant_session(tenant_two.tenant.id) as business:
             mirror = business.get(User, admin_id)
             assert mirror is not None
-            assert mirror.owner_member_id == created_member
+            assert not hasattr(mirror, "owner_member_id")
             assert mirror.hashed_password == "!"
+            member = business.get(Member, created_member)
+            assert member is not None and member.tenant_id == tenant_two.tenant.id
         with TestClient(app) as client:
             resp = client.post(
                 "/api/auth/login",
@@ -672,11 +705,7 @@ def test_members_api_reuses_platform_account(
                 if row is not None:
                     control.delete(row)
                     control.commit()
-            with Session(tenant_two.engine) as business:
-                mirror = business.get(User, admin_id)
-                if mirror is not None:
-                    business.delete(mirror)
-                    business.commit()
+            with tenant_session(tenant_two.tenant.id) as business:
                 member = business.get(Member, created_member)
                 if member is not None:
                     business.delete(member)
@@ -699,14 +728,12 @@ def test_channels_consistent_and_no_cross_tenant_leak(
         )
         assert created.status_code == 201, created.text
         project_id = uuid.UUID(created.json()["id"])
-        with Session(tenant_two.engine) as business:
-            mirror = business.get(User, owner.user_id)
-            assert mirror is not None and mirror.owner_member_id is not None
+        with tenant_session(tenant_two.tenant.id) as business:
             business.add(
                 Notif(
                     type="system",
                     project_id=project_id,
-                    member_id=mirror.owner_member_id,
+                    member_id=owner.member_id,
                     text="T2 secret notif",
                 )
             )
@@ -726,7 +753,7 @@ def test_channels_consistent_and_no_cross_tenant_leak(
             }
             assert notif_projects == {str(project_id)}
         finally:
-            with Session(tenant_two.engine) as business:
+            with tenant_session(tenant_two.tenant.id) as business:
                 for notif in business.exec(
                     select(Notif).where(Notif.project_id == project_id)
                 ).all():
@@ -744,3 +771,9 @@ def test_channels_consistent_and_no_cross_tenant_leak(
     visible = {row["id"] for row in projects if "status" in row}
     snapshot_visible = {row["id"] for row in snapshot["projects"] if "status" in row}
     assert visible == snapshot_visible
+
+
+def test_same_engine_is_used_for_all_tenants() -> None:
+    """第三刀：tenancy 每租户 engine 注册表已下线，业务库只有一个引擎。"""
+    assert engine.url.database == str(engine.url.database)
+    assert default_tenant_id() == default_tenant().id

@@ -38,6 +38,8 @@ from app.backend_pre_start import (
     missing_admin_vars,
     settings_error_reasons,
 )
+from app.control.db import control_engine
+from app.control.models import TenantMembership
 from app.core.config import Settings, settings
 from app.core.db import engine
 from app.core.security import get_password_hash
@@ -55,6 +57,7 @@ from app.models import (
     Team,
     User,
 )
+from tests.multitenant import default_tenant, tenant_session
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
@@ -293,14 +296,14 @@ def test_prestart_chain_idempotent_and_at_head() -> None:  # R14, R15, R13
     config = _alembic_config()
     command.upgrade(config, "head")
     init()
-    with Session(engine) as session:
+    with tenant_session() as session:
         before = _counts(session)
     assert before["Notif"] > 0 and before["Activity"] > 0  # 种子含通知与动态
 
     for _ in range(2):  # 第二、三次 up / restart
         command.upgrade(config, "head")
         init()
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert _counts(session) == before  # 实体计数不增
 
     head = ScriptDirectory.from_config(config).get_current_head()
@@ -314,17 +317,22 @@ def test_prestart_chain_idempotent_and_at_head() -> None:  # R14, R15, R13
 
 def test_existing_admin_password_not_overwritten() -> None:  # R14, R12, R5
     new_password = "Changed-Passw0rd-9"
-    with Session(engine) as session:
+    with tenant_session() as session:
         user = crud.get_user_by_username(session, settings.FIRST_SUPERUSER)
         assert user is not None
-        owner_id = user.owner_member_id
+        with Session(control_engine) as control:
+            membership = control.get(
+                TenantMembership, (user.id, default_tenant().id)
+            )
+        assert membership is not None
+        owner_id = membership.member_id
         original_hash = user.hashed_password
         user.hashed_password = get_password_hash(new_password)  # 等价 API 改密
         session.add(user)
         session.commit()
     try:
         init()  # 重启后 prestart 再跑
-        with Session(engine) as session:
+        with tenant_session() as session:
             assert crud.authenticate(session, settings.FIRST_SUPERUSER, new_password)
             assert (
                 crud.authenticate(
@@ -333,7 +341,12 @@ def test_existing_admin_password_not_overwritten() -> None:  # R14, R12, R5
                 is None
             )
             user = crud.get_user_by_username(session, settings.FIRST_SUPERUSER)
-            assert user is not None and user.owner_member_id == owner_id
+            assert user is not None
+            with Session(control_engine) as control:
+                membership = control.get(
+                    TenantMembership, (user.id, default_tenant().id)
+                )
+            assert membership is not None and membership.member_id == owner_id
             owners = session.exec(
                 select(func.count()).select_from(Member).where(Member.role == "Owner")
             ).one()
@@ -341,7 +354,7 @@ def test_existing_admin_password_not_overwritten() -> None:  # R14, R12, R5
             admins = session.exec(select(func.count()).select_from(User)).one()
             assert admins == 1
     finally:
-        with Session(engine) as session:
+        with tenant_session() as session:
             user = crud.get_user_by_username(session, settings.FIRST_SUPERUSER)
             assert user is not None
             user.hashed_password = original_hash
