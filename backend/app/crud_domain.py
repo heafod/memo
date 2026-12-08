@@ -117,9 +117,11 @@ def set_task_deps(
     session.flush()
 
 
-def next_task_order(session: Session) -> float:
-    """新任务默认排到末尾：取当前最大 order + 1024（分数插值口径，不整列重排）。"""
-    max_order = session.exec(select(func.max(Task.order))).first()
+def next_task_order(session: Session, project_id: uuid.UUID) -> float:
+    """新任务默认排到项目末尾：该项目最大 order + 1024（分数插值口径）。"""
+    max_order = session.exec(
+        select(func.max(Task.order)).where(Task.project_id == project_id)
+    ).first()
     return (max_order or 0.0) + 1024.0
 
 
@@ -138,7 +140,9 @@ def next_task_key(session: Session, project: Project) -> str:
     locked = lock_project(session, project.id)
     src = locked if locked is not None else project
     existing = session.exec(
-        select(Task.key).where(col(Task.key).like(f"{src.key}-%"))
+        select(Task.key).where(
+            Task.project_id == src.id, col(Task.key).like(f"{src.key}-%")
+        )
     ).all()
     max_num = 0
     for key in existing:
@@ -199,11 +203,11 @@ def unique_violation(exc: BaseException, constraint: str) -> bool:
 
 
 class ProjectKeyConflict(Exception):
-    """``ix_project_key`` 冲突：调用方映射为 409「该项目标识已存在」。"""
+    """``uq_project_tenant_key`` 冲突：调用方映射为 409「该项目标识已存在」。"""
 
 
 def flush_new_project(session: Session, project: Project) -> None:
-    """把新项目 flush 进当前事务；撞 ``ix_project_key`` 时抛 ``ProjectKeyConflict``。
+    """把新项目 flush 进当前事务；撞租户内 key 唯一约束时抛 ``ProjectKeyConflict``。
 
     使用 SAVEPOINT，避免 MySQL 约束冲突中止整个事务（P19-AC2）。
     """
@@ -212,7 +216,7 @@ def flush_new_project(session: Session, project: Project) -> None:
             session.add(project)
             session.flush()
     except IntegrityError as exc:
-        if unique_violation(exc, "ix_project_key"):
+        if unique_violation(exc, "uq_project_tenant_key"):
             raise ProjectKeyConflict from exc
         raise
 

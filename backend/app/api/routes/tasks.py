@@ -36,13 +36,15 @@ def _check_task_refs(
     """请求体引用校验（422）；返回可见的目标项目（未指定时为 None）。"""
     project = None
     if project_id is not None:
-        project = visibility.visible_project(session, current_user, project_id)
+        project = visibility.visible_project(
+            session, current_user.member_id, project_id
+        )
         if project is None:
             raise HTTPException(status_code=422, detail="所属项目不存在")
     if assignee_id is not None and crud_domain.get_member(session, assignee_id) is None:
         raise HTTPException(status_code=422, detail="负责人成员不存在")
     for dep_id in dep_ids or []:
-        if visibility.visible_task(session, current_user, dep_id) is None:
+        if visibility.visible_task(session, current_user.member_id, dep_id) is None:
             raise HTTPException(status_code=422, detail="依赖任务不存在")
     return project
 
@@ -50,12 +52,24 @@ def _check_task_refs(
 @router.get("", response_model=list[TaskPublic])
 def list_tasks(session: SessionDep, current_user: CurrentUser) -> list[TaskPublic]:
     """任务列表（R29）：不可见项目与已归档项目的任务不出现。"""
-    withheld = visibility.withheld_project_ids(session, current_user)
+    withheld = visibility.withheld_project_ids(session, current_user.member_id)
     return [
         serializers.task_public(session, t)
         for t in session.exec(select(Task)).all()
         if t.project_id not in withheld
     ]
+
+
+@router.get("/{task_id}", response_model=TaskPublic)
+def get_task(
+    task_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
+) -> TaskPublic:
+    """单任务读取：不存在、跨租户或不可见一律 404（R29 同一口径）。"""
+    found = visibility.visible_task(session, current_user.member_id, task_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    task, _project = found
+    return serializers.task_public(session, task)
 
 
 @router.post(
@@ -79,13 +93,13 @@ def create_task(
     task = Task(
         **fields,
         key=crud_domain.next_task_key(session, project),
-        order=crud_domain.next_task_order(session),
+        order=crud_domain.next_task_order(session, project.id),
         completed_at=get_datetime_utc() if fields.get("status") == "done" else None,
     )
     session.add(task)
     session.flush()
     crud_domain.set_task_deps(session, task.id, dep_ids)
-    actor = current_user.owner_member_id
+    actor = current_user.member_id
     services.log_activity(session, "created", actor, task.project_id, task.id)
     services.notify_assign(session, task, actor)
     session.commit()
@@ -102,7 +116,7 @@ def update_task(
     session: SessionDep,
     current_user: CurrentUser,
 ) -> TaskPublic:
-    found = visibility.visible_task(session, current_user, task_id)
+    found = visibility.visible_task(session, current_user.member_id, task_id)
     if found is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     task, current_project = found
@@ -119,7 +133,7 @@ def update_task(
     if target_project is not None and target_project.archived:
         visibility.raise_archived()
     dep_ids = fields.pop("dep_ids", None)
-    actor = current_user.owner_member_id
+    actor = current_user.member_id
 
     old_status = task.status
     old_assignee = task.assignee_id
@@ -227,7 +241,7 @@ def update_task(
 def delete_task(
     task_id: uuid.UUID, session: SessionDep, current_user: CurrentUser
 ) -> None:
-    found = visibility.visible_task(session, current_user, task_id)
+    found = visibility.visible_task(session, current_user.member_id, task_id)
     if found is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     task, project = found
@@ -249,13 +263,13 @@ def duplicate_task(
     """复制任务（PR-18 AC28 / R28）：新 key，标题加「 (copy)」，fav=false，created 现时；
     字段与 deps（仍指向原 id）照抄；新建子任务行；不复制评论 / 文件；一次事务一条 created。
     """
-    found = visibility.visible_task(session, current_user, task_id)
+    found = visibility.visible_task(session, current_user.member_id, task_id)
     if found is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     src, project = found
     if project.archived:
         visibility.raise_archived()
-    actor = current_user.owner_member_id
+    actor = current_user.member_id
     labels = list(src.labels) if src.labels is not None else []
     task = Task(
         project_id=src.project_id,

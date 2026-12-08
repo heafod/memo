@@ -1,8 +1,8 @@
-"""多租户测试辅助：在控制面与租户业务库同时建账号。
+"""多租户测试辅助：单业务库内建第二租户、账号与成员关系。
 
-生产路径只有 tenant #1 迁移与成员邀请；测试需要独立的第二账号 / 第二租户，
-这里集中处理 ``platform_user`` + ``tenant_membership`` + 业务 ``user`` 镜像，
-避免各用例重复拼装三张表。
+生产路径只有默认租户迁移与成员邀请；测试需要独立的第二账号 / 第二租户，
+这里集中处理 ``platform_user`` + ``tenant_membership`` + 全局 ``user`` 镜像，
+并显式携带 tenant_id，避免各用例重复拼装表。
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from app.control.models import PlatformUser, Tenant, TenantMembership
 from app.core.db import engine
 from app.core.security import get_password_hash
 from app.models import User
+from app.tenancy import TenantSession, default_tenant_id
 
 
 def default_tenant() -> Tenant:
@@ -27,14 +28,25 @@ def default_tenant() -> Tenant:
         return tenant
 
 
-def create_tenant(*, slug: str, name: str, db_name: str) -> Tenant:
+def create_tenant(*, slug: str, name: str) -> Tenant:
     with Session(control_engine) as session:
-        tenant = Tenant(slug=slug, name=name, db_name=db_name)
+        tenant = Tenant(slug=slug, name=name)
         session.add(tenant)
         session.commit()
         session.refresh(tenant)
         session.expunge(tenant)
         return tenant
+
+
+def tenant_session(
+    tenant_id: uuid.UUID | None = None, business_engine: Engine | None = None
+) -> TenantSession:
+    """测试直连业务库时同样走 TenantSession，自动填充/过滤 tenant_id。"""
+    return TenantSession(
+        business_engine or engine,
+        tenant_id=tenant_id or default_tenant_id(),
+        operator="tests",
+    )
 
 
 def create_account(
@@ -46,7 +58,7 @@ def create_account(
     tenant: Tenant | None = None,
     business_engine: Engine | None = None,
 ) -> uuid.UUID:
-    """建平台账号 + 租户 membership + 业务镜像；返回账号 UUID。"""
+    """建平台账号 + 租户 membership + 全局业务镜像；返回账号 UUID。"""
     tenant = tenant or default_tenant()
     business = business_engine or engine
     username = username or f"mt-{uuid.uuid4().hex}@example.com"
@@ -69,16 +81,16 @@ def create_account(
         )
         session.commit()
 
-    with Session(business) as session:
-        session.add(
-            User(
-                id=user_id,
-                username=username,
-                hashed_password=SENTINEL_PASSWORD_HASH,
-                owner_member_id=member_id,
+    with tenant_session(tenant.id, business) as session:
+        if session.get(User, user_id) is None:
+            session.add(
+                User(
+                    id=user_id,
+                    username=username,
+                    hashed_password=SENTINEL_PASSWORD_HASH,
+                )
             )
-        )
-        session.commit()
+            session.commit()
     return user_id
 
 
@@ -108,20 +120,20 @@ def add_account_to_tenant(
     *,
     member_id: uuid.UUID,
     role: str = "Member",
-    business_engine: Engine,
+    business_engine: Engine | None = None,
 ) -> None:
-    """把既有平台账号加入另一个租户，并在该租户库建镜像。"""
+    """把既有平台账号加入另一个租户（user 为全局表，不重复建镜像）。"""
     add_membership(user_id, tenant, member_id=member_id, role=role)
-    with Session(business_engine) as session:
-        session.add(
-            User(
-                id=user_id,
-                username=username,
-                hashed_password=SENTINEL_PASSWORD_HASH,
-                owner_member_id=member_id,
+    with tenant_session(tenant.id, business_engine) as session:
+        if session.get(User, user_id) is None:
+            session.add(
+                User(
+                    id=user_id,
+                    username=username,
+                    hashed_password=SENTINEL_PASSWORD_HASH,
+                )
             )
-        )
-        session.commit()
+            session.commit()
 
 
 def delete_account(user_id: uuid.UUID, business_engine: Engine | None = None) -> None:
@@ -136,7 +148,7 @@ def delete_account(user_id: uuid.UUID, business_engine: Engine | None = None) ->
             session.delete(platform_user)
         session.commit()
 
-    with Session(business_engine or engine) as session:
+    with tenant_session(business_engine=business_engine) as session:
         user = session.get(User, user_id)
         if user is not None:
             session.delete(user)

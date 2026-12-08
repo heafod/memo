@@ -28,7 +28,7 @@ def _check_project(
     """请求体项目：不存在或不可见 422；已归档 409（判定顺序见 app.visibility）。"""
     if project_id is None:
         return
-    project = visibility.visible_project(session, current_user, project_id)
+    project = visibility.visible_project(session, current_user.member_id, project_id)
     if project is None:
         raise HTTPException(status_code=422, detail="所属项目不存在")
     if project.archived:
@@ -42,7 +42,9 @@ def _visible_event(
     event = crud_domain.get_event(session, event_id)
     project = None
     if event is not None and event.project_id is not None:
-        project = visibility.visible_project(session, current_user, event.project_id)
+        project = visibility.visible_project(
+            session, current_user.member_id, event.project_id
+        )
         if project is None:
             event = None
     if event is None:

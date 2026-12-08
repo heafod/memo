@@ -26,16 +26,22 @@ def create(
     current_user: CurrentUser,
 ) -> CreationResult:
     engine = _tenant_engine(session)
-    session.expunge(current_user)
+    tenant_id = session.tenant_id
+    user_id = current_user.id
+    member_id = current_user.member_id
     session.rollback()
-    return project_creation.create_or_retry(engine, current_user, intent_id, payload)
+    return project_creation.create_or_retry(
+        engine, tenant_id, user_id, member_id, intent_id, payload
+    )
 
 
 @router.get("/{intent_id}", response_model=CreationResult)
 def read(
     intent_id: str, session: SessionDep, current_user: CurrentUser
 ) -> CreationResult:
-    return project_creation.read_creation(session, current_user, intent_id)
+    return project_creation.read_creation(
+        session, current_user.id, current_user.member_id, intent_id
+    )
 
 
 @router.patch("/{intent_id}/order", status_code=204)
@@ -46,6 +52,10 @@ def order(
     current_user: CurrentUser,
 ) -> None:
     engine = _tenant_engine(session)
-    session.expunge(current_user)
+    tenant_id = session.tenant_id
+    user_id = current_user.id
+    member_id = current_user.member_id
     session.rollback()
-    project_creation.order_creation(engine, current_user, intent_id, payload)
+    project_creation.order_creation(
+        engine, tenant_id, user_id, member_id, intent_id, payload
+    )

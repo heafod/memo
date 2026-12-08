@@ -20,6 +20,7 @@ from sqlmodel import Session, select
 from app.core.db import engine
 from app.main import app
 from app.models import AssistModelConfig, Project, Task
+from tests.multitenant import tenant_session
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -83,17 +84,17 @@ def mock_model() -> Generator[str]:
 
 
 def _count_tasks() -> int:
-    with Session(engine) as session:
+    with tenant_session() as session:
         return len(session.exec(select(Task)).all())
 
 
 def _count_projects() -> int:
-    with Session(engine) as session:
+    with tenant_session() as session:
         return len(session.exec(select(Project)).all())
 
 
 def _clear_assist_config() -> None:
-    with Session(engine) as session:
+    with tenant_session() as session:
         for row in session.exec(select(AssistModelConfig)).all():
             session.delete(row)
         session.commit()

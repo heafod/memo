@@ -1,5 +1,8 @@
-"""请求依赖：租户业务库会话、控制面会话、当前账号与租户上下文。"""
+"""请求依赖：单业务库 TenantSession、控制面会话、当前账号与租户上下文。"""
 
+from __future__ import annotations
+
+import uuid
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Annotated
@@ -10,9 +13,10 @@ from sqlmodel import Session
 from app.control import crud as control_crud
 from app.control.db import control_engine, get_control_session
 from app.control.models import PlatformUser, Tenant, TenantMembership
+from app.core.db import engine as business_engine
 from app.core.security import SESSION_COOKIE_NAME, SessionData, read_session_token
 from app.models import User
-from app.tenancy import registry
+from app.tenancy import TenantSession
 
 
 def _session_data(request: Request) -> SessionData:
@@ -27,31 +31,66 @@ def _session_data(request: Request) -> SessionData:
     return data
 
 
-def get_db(request: Request) -> Generator[Session]:
-    """按会话 Cookie 的 ``tid`` 选择租户业务库；未选租户视为未认证。"""
-    data = _session_data(request)
-    if data.tenant_id is None:
+def _platform_user(session: Session, data: SessionData) -> PlatformUser:
+    platform_user = control_crud.get_platform_user_by_id(session, data.user_id)
+    if platform_user is None or platform_user.status != "active":
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="尚未选择租户"
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="会话无效或已过期"
         )
-    with Session(control_engine) as control:
-        tenant = control_crud.get_tenant(control, data.tenant_id)
-        if tenant is None or tenant.status != "active":
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, detail="租户不可用"
-            )
-        db_name = tenant.db_name
-    try:
-        engine = registry.get(db_name)
-    except ValueError:
+    if data.session_version != platform_user.session_version:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="租户不可用"
-        ) from None
-    with Session(engine) as session:
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="会话无效或已过期"
+        )
+    return platform_user
+
+
+def _request_id(request: Request) -> str | None:
+    return request.headers.get("X-Request-ID")
+
+
+def get_db(request: Request) -> Generator[TenantSession]:
+    """为当前会话租户构造 TenantSession；平台会话不得读写业务明细。"""
+    data = _session_data(request)
+    with Session(control_engine) as control:
+        platform_user = _platform_user(control, data)
+        if data.tenant_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="平台账号不能读写业务数据",
+            )
+        tenant = control_crud.get_tenant(control, data.tenant_id)
+        if tenant is None or tenant.status == "deleted":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="租户不存在"
+            )
+        if tenant.status != "active":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="租户已停用"
+            )
+        membership = control_crud.get_membership(
+            control, platform_user.id, data.tenant_id
+        )
+        if (
+            membership is None
+            or membership.status != "active"
+            or data.membership_version != membership.membership_version
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="租户访问已失效"
+            )
+        operator = platform_user.username
+        tenant_id = data.tenant_id
+
+    with TenantSession(
+        business_engine,
+        tenant_id=tenant_id,
+        operator=operator,
+        request_id=_request_id(request),
+    ) as session:
         yield session
 
 
-SessionDep = Annotated[Session, Depends(get_db)]
+SessionDep = Annotated[TenantSession, Depends(get_db)]
 ControlSessionDep = Annotated[Session, Depends(get_control_session)]
 
 
@@ -62,30 +101,35 @@ class TenantContext:
     tenant: Tenant
     membership: TenantMembership
 
+    @property
+    def member_id(self) -> uuid.UUID:
+        return self.membership.member_id
+
+    @property
+    def id(self) -> uuid.UUID:
+        return self.user.id
+
+    @property
+    def username(self) -> str:
+        return self.user.username
+
 
 def _context_for(
-    session: Session, platform_user: PlatformUser, data: SessionData
+    session: TenantSession, platform_user: PlatformUser, data: SessionData
 ) -> TenantContext:
-    if platform_user.status != "active":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="账号已停用"
-        )
-    if (
-        data.session_version is None
-        or data.session_version != platform_user.session_version
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="会话无效或已过期"
-        )
     if data.tenant_id is None:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, detail="尚未选择租户"
+            status_code=status.HTTP_403_FORBIDDEN, detail="平台账号不能读写业务数据"
         )
     with Session(control_engine) as control:
         tenant = control_crud.get_tenant(control, data.tenant_id)
         membership = control_crud.get_membership(
             control, platform_user.id, data.tenant_id
         )
+        if tenant is None or tenant.status == "deleted":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="租户不存在"
+            )
         if (
             tenant is None
             or tenant.status != "active"
@@ -95,19 +139,10 @@ def _context_for(
             or data.membership_version != membership.membership_version
         ):
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, detail="租户访问已失效"
+                status_code=status.HTTP_403_FORBIDDEN, detail="租户访问已失效"
             )
         user = session.get(User, platform_user.id)
         if user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, detail="租户访问已失效"
-            )
-        # 已关联镜像必须与 membership 指向同一成员，防止跨租户串号；
-        # 未关联（owner_member_id 为空）是历史/待修复状态，交由端点按 422 处理。
-        if (
-            user.owner_member_id is not None
-            and user.owner_member_id != membership.member_id
-        ):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="租户访问已失效"
             )
@@ -122,23 +157,36 @@ def _context_for(
 def get_current_context(request: Request, session: SessionDep) -> TenantContext:
     data = _session_data(request)
     with Session(control_engine) as control:
-        platform_user = control_crud.get_platform_user_by_id(control, data.user_id)
-        if platform_user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED, detail="会话无效或已过期"
-            )
+        platform_user = _platform_user(control, data)
         return _context_for(session, platform_user, data)
 
 
 CurrentContext = Annotated[TenantContext, Depends(get_current_context)]
 
 
-def get_current_user(context: CurrentContext) -> User:
-    """会话 Cookie 认证依赖（R12）：返回当前租户业务库的 user 镜像。"""
-    return context.user
+CurrentUser = CurrentContext
 
 
-CurrentUser = Annotated[User, Depends(get_current_user)]
+@dataclass(frozen=True)
+class PlatformContext:
+    platform_user: PlatformUser
+    request_id: str | None
+
+
+def get_platform_context(request: Request) -> PlatformContext:
+    data = _session_data(request)
+    with Session(control_engine) as control:
+        platform_user = _platform_user(control, data)
+        if not platform_user.is_platform_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="需要平台管理员权限"
+            )
+        return PlatformContext(
+            platform_user=platform_user, request_id=_request_id(request)
+        )
+
+
+PlatformContextDep = Annotated[PlatformContext, Depends(get_platform_context)]
 
 
 def require_roles(*allowed: str) -> Callable[[TenantContext], TenantContext]:

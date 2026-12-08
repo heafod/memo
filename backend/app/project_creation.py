@@ -15,7 +15,7 @@ from sqlmodel import Session
 
 from app import crud_domain, services, visibility
 from app.api import serializers
-from app.models import Project, ProjectCreationIntent, Task, User, get_datetime_utc
+from app.models import Project, ProjectCreationIntent, Task, get_datetime_utc
 from app.project_templates import TEMPLATE_VERSION, TITLES
 from app.schemas import (
     CreationDate,
@@ -30,6 +30,7 @@ from app.schemas import (
     ProjectCreationInput,
     TaskCreate,
 )
+from app.tenancy import TenantSession
 
 logger = logging.getLogger(__name__)
 
@@ -48,16 +49,16 @@ def nonce_for(user_id: uuid.UUID, intent_id: str) -> uuid.UUID | None:
         return None
 
 
-def lock_name(user_id: uuid.UUID, nonce: uuid.UUID) -> str:
-    """MySQL GET_LOCK name (≤64 chars) derived from account + nonce."""
-    digest = hashlib.sha256(f"{user_id}.{nonce}".encode()).hexdigest()[:56]
+def lock_name(tenant_id: uuid.UUID, user_id: uuid.UUID, nonce: uuid.UUID) -> str:
+    """MySQL GET_LOCK name (≤64 chars) derived from tenant + account + nonce."""
+    digest = hashlib.sha256(f"{tenant_id}.{user_id}.{nonce}".encode()).hexdigest()[:56]
     return f"memo_ci_{digest}"
 
 
 @contextmanager
 def intent_session(
-    engine: Engine, user_id: uuid.UUID, nonce: uuid.UUID
-) -> Generator[tuple[Session, bool]]:
+    engine: Engine, tenant_id: uuid.UUID, user_id: uuid.UUID, nonce: uuid.UUID
+) -> Generator[tuple[TenantSession, bool]]:
     with engine.connect() as connection:
         original_connection = connection.connection.dbapi_connection
 
@@ -75,12 +76,16 @@ def intent_session(
             acquired = (
                 connection.scalar(
                     text("SELECT GET_LOCK(:name, 0)"),
-                    {"name": lock_name(user_id, nonce)},
+                    {"name": lock_name(tenant_id, user_id, nonce)},
                 )
                 == 1
             )
             connection.commit()
-            with Session(connection, expire_on_commit=False) as session:
+            with TenantSession(
+                connection,
+                tenant_id=tenant_id,
+                expire_on_commit=False,
+            ) as session:
                 yield session, acquired
         finally:
             if acquired and not connection.invalidated:
@@ -88,7 +93,7 @@ def intent_session(
                     connection.rollback()
                     connection.execute(
                         text("SELECT RELEASE_LOCK(:name)"),
-                        {"name": lock_name(user_id, nonce)},
+                        {"name": lock_name(tenant_id, user_id, nonce)},
                     )
                     connection.commit()
                 except Exception:
@@ -101,7 +106,10 @@ def canonical(payload: ProjectCreationInput) -> dict[str, Any]:
 
 
 def resolve_creation(
-    payload: ProjectCreationInput, user: User, session: Session
+    payload: ProjectCreationInput,
+    _user_id: uuid.UUID,
+    member_id: uuid.UUID | None,
+    session: Session,
 ) -> dict[str, Any]:
     base = payload.calendar_base_date
 
@@ -119,11 +127,7 @@ def resolve_creation(
             "start": chosen(payload.project.start, 0),
             "due": chosen(payload.project.due, 30),
             "member_ids": list(
-                {
-                    x
-                    for x in (user.owner_member_id, payload.project.lead_id)
-                    if x is not None
-                }
+                {x for x in (member_id, payload.project.lead_id) if x is not None}
             ),
         }
     )
@@ -131,9 +135,7 @@ def resolve_creation(
         {
             "title": title,
             "status": "todo" if i == 0 else "backlog",
-            "assignee_id": str(user.owner_member_id)
-            if i == 0 and user.owner_member_id
-            else None,
+            "assignee_id": str(member_id) if i == 0 and member_id else None,
             "priority": "high" if i == 0 else "medium",
             "start": (base + timedelta(days=i * 5)).isoformat(),
             "due": (base + timedelta(days=5 + i * 5)).isoformat(),
@@ -143,7 +145,7 @@ def resolve_creation(
     planned_project = Project(**project.model_dump(exclude={"member_ids"}), order=0.0)
     first_key = crud_domain.next_task_key(session, planned_project)
     key_prefix, suffix = first_key.rsplit("-", 1)
-    first_order = crud_domain.next_task_order(session)
+    first_order = crud_domain.next_task_order(session, planned_project.id)
     frozen_tasks = []
     for index, item in enumerate(tasks):
         task_input = TaskCreate.model_validate(
@@ -164,7 +166,7 @@ def resolve_creation(
         "template_version": TEMPLATE_VERSION,
         "content_language": payload.content_language,
         "calendar_base_date": base.isoformat(),
-        "actor_member_id": str(user.owner_member_id) if user.owner_member_id else None,
+        "actor_member_id": str(member_id) if member_id else None,
     }
 
 
@@ -198,7 +200,7 @@ def stage_complete_creation(session: Session, frozen: dict[str, Any]) -> Project
 
 def result_for(
     session: Session,
-    user: User,
+    member_id: uuid.UUID | None,
     row: ProjectCreationIntent | None,
     *,
     may_auto_order: bool = False,
@@ -213,7 +215,7 @@ def result_for(
         raise RuntimeError("创建成功记录缺少结果标识")
     if row.project_id is None:
         return CreationDeleted(project_id=row.original_project_id)
-    project = visibility.visible_project(session, user, row.project_id)
+    project = visibility.visible_project(session, member_id, row.project_id)
     return CreationSucceeded(
         project_id=row.original_project_id,
         project=serializers.project_public(session, project) if project else None,
@@ -222,33 +224,47 @@ def result_for(
     )
 
 
-def read_creation(session: Session, user: User, intent_id: str) -> CreationResult:
-    nonce = nonce_for(user.id, intent_id)
-    row = session.get(ProjectCreationIntent, (user.id, nonce)) if nonce else None
-    return result_for(session, user, row)
+def read_creation(
+    session: TenantSession,
+    user_id: uuid.UUID,
+    member_id: uuid.UUID | None,
+    intent_id: str,
+) -> CreationResult:
+    nonce = nonce_for(user_id, intent_id)
+    row = (
+        session.get(ProjectCreationIntent, (session.tenant_id, user_id, nonce))
+        if nonce
+        else None
+    )
+    return result_for(session, member_id, row)
 
 
 def create_or_retry(
-    engine: Engine, user: User, intent_id: str, payload: ProjectCreationInput
+    engine: Engine,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    member_id: uuid.UUID | None,
+    intent_id: str,
+    payload: ProjectCreationInput,
 ) -> CreationResult:
-    nonce = nonce_for(user.id, intent_id)
+    nonce = nonce_for(user_id, intent_id)
     if nonce is None:
         raise HTTPException(404, "创建意图不可用")
-    with intent_session(engine, user.id, nonce) as (session, acquired):
-        row = session.get(ProjectCreationIntent, (user.id, nonce))
+    with intent_session(engine, tenant_id, user_id, nonce) as (session, acquired):
+        row = session.get(ProjectCreationIntent, (tenant_id, user_id, nonce))
         request = canonical(payload)
         if row is not None and row.request != request:
             raise HTTPException(409, "同一创建意图的载荷不能更改，请明确开始另一次新建")
         if not acquired:
-            return result_for(session, user, row)
+            return result_for(session, member_id, row)
         if row is not None and (row.state == "succeeded" or payload.mode != "retry"):
-            return result_for(session, user, row)
+            return result_for(session, member_id, row)
         if row is None:
             row = ProjectCreationIntent(
-                user_id=user.id,
+                user_id=user_id,
                 nonce=nonce,
                 request=request,
-                resolved=resolve_creation(payload, user, session),
+                resolved=resolve_creation(payload, user_id, member_id, session),
             )
             session.add(row)
             session.commit()  # T1 freezes defaults before any business write; session lock remains held.
@@ -283,26 +299,31 @@ def create_or_retry(
             )
             session.add(row)
             session.commit()
-            return result_for(session, user, row)
+            return result_for(session, member_id, row)
         session.commit()  # T2 commits all business rows, effects and succeeded together.
-        return result_for(session, user, row, may_auto_order=True)
+        return result_for(session, member_id, row, may_auto_order=True)
 
 
 def order_creation(
-    engine: Engine, user: User, intent_id: str, payload: CreationOrderInput
+    engine: Engine,
+    tenant_id: uuid.UUID,
+    user_id: uuid.UUID,
+    member_id: uuid.UUID | None,
+    intent_id: str,
+    payload: CreationOrderInput,
 ) -> None:
-    nonce = nonce_for(user.id, intent_id)
+    nonce = nonce_for(user_id, intent_id)
     if nonce is None:
         raise HTTPException(404, "创建意图不可用")
-    with intent_session(engine, user.id, nonce) as (session, acquired):
-        row = session.get(ProjectCreationIntent, (user.id, nonce))
+    with intent_session(engine, tenant_id, user_id, nonce) as (session, acquired):
+        row = session.get(ProjectCreationIntent, (tenant_id, user_id, nonce))
         if row is None:
             raise HTTPException(404, "创建意图不可用")
         if not acquired:
             raise HTTPException(409, "创建意图处理中，请稍后确认")
         if row.state != "succeeded" or row.project_id is None:
             raise HTTPException(409, "创建结果不可排序")
-        project = visibility.visible_project(session, user, row.project_id)
+        project = visibility.visible_project(session, member_id, row.project_id)
         if project is None:
             raise HTTPException(404, "项目不存在")
         if payload.mode == "automatic":

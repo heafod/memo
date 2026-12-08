@@ -13,8 +13,10 @@ from sqlmodel import Session, select
 from app import project_creation as creation
 from app.core.config import settings
 from app.core.db import engine
-from app.models import Activity, Project, ProjectCreationIntent, Task, User
+from app.models import Activity, Member, Project, ProjectCreationIntent, Task, User
 from app.schemas import CreationOrderInput, ProjectCreationInput
+from app.tenancy import default_tenant_id
+from tests.multitenant import tenant_session
 
 EXPECTED_TITLES = {
     "zh": {
@@ -112,12 +114,37 @@ EXPECTED_TITLES = {
 
 @pytest.fixture
 def owner() -> User:
-    with Session(engine) as session:
+    with tenant_session() as session:
         user = session.exec(
             select(User).where(User.username == settings.FIRST_SUPERUSER)
         ).one()
         session.expunge(user)
         return user
+
+
+TENANT_ID = default_tenant_id()
+
+
+def _member_id() -> uuid.UUID:
+    with tenant_session() as session:
+        member = session.exec(select(Member).where(Member.role == "Owner")).one()
+        return member.id
+
+
+def _create(user: User, key: str, payload: ProjectCreationInput) -> creation.CreationResult:
+    return creation.create_or_retry(
+        engine, TENANT_ID, user.id, _member_id(), key, payload
+    )
+
+
+def _read(session: Session, user: User, key: str) -> creation.CreationResult:
+    return creation.read_creation(session, user.id, _member_id(), key)
+
+
+def _order(user: User, key: str, payload: CreationOrderInput) -> None:
+    creation.order_creation(
+        engine, TENANT_ID, user.id, _member_id(), key, payload
+    )
 
 
 def request_for(
@@ -138,7 +165,7 @@ def intent(user: User) -> str:
 
 
 def rows(project_id: uuid.UUID) -> tuple[list[Task], list[Activity]]:
-    with Session(engine) as session:
+    with tenant_session() as session:
         return (
             list(
                 session.exec(
@@ -162,19 +189,19 @@ def test_all_templates_atomic_and_replay(
 ) -> None:
     payload = request_for(template, language)
     key = intent(owner)
-    result = creation.create_or_retry(engine, owner, key, payload)
+    result = _create(owner, key, payload)
     assert result.state == "succeeded"  # R11 A-AC1
     assert result.project is not None and result.project.name == "同名项目"
     tasks, activity = rows(result.project_id)
     assert [t.title for t in tasks] == EXPECTED_TITLES[language][template]
     assert len(activity) == len(tasks) + 1
     assert result.may_auto_order
-    replay = creation.create_or_retry(engine, owner, key, payload)
+    replay = _create(owner, key, payload)
     assert replay.state == "succeeded" and replay.project_id == result.project_id
     assert not replay.may_auto_order
     assert len(rows(result.project_id)[1]) == len(activity)
-    with Session(engine) as session:
-        found = creation.read_creation(session, owner, key)
+    with tenant_session() as session:
+        found = _read(session, owner, key)
         assert found.state == "succeeded" and not found.may_auto_order
 
 
@@ -195,9 +222,9 @@ def test_midway_failure_rolls_back_and_same_id_retry_freezes(
 
     with monkeypatch.context() as patch:
         patch.setattr(creation.services, "log_activity", fail_midway)
-        failed = creation.create_or_retry(engine, owner, key, payload)
+        failed = _create(owner, key, payload)
     assert failed.state == "failed"  # R10 A-AC1/5/6
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert (
             session.exec(
                 select(Project).where(Project.key == payload.project.key)
@@ -205,11 +232,15 @@ def test_midway_failure_rolls_back_and_same_id_retry_freezes(
             is None
         )
         stored = session.get(
-            ProjectCreationIntent, (owner.id, uuid.UUID(key.split(".")[1]))
+            ProjectCreationIntent, (
+                TENANT_ID,
+                owner.id,
+                uuid.UUID(key.split(".")[1]),
+            )
         )
         assert stored is not None and stored.state == "failed"
         frozen = stored.resolved
-    unchanged = creation.create_or_retry(engine, owner, key, payload)
+    unchanged = _create(owner, key, payload)
     assert unchanged.state == "failed"  # late initial cannot silently restart
     retry = payload.model_copy(
         update={"mode": "retry", "calendar_base_date": date(2027, 1, 1)}
@@ -219,7 +250,7 @@ def test_midway_failure_rolls_back_and_same_id_retry_freezes(
         patch.setattr(
             creation, "TITLES", {"zh": {"product": ["must not replace frozen tasks"]}}
         )
-        result = creation.create_or_retry(engine, owner, key, retry)
+        result = _create(owner, key, retry)
     assert result.state == "succeeded"
     tasks, activity = rows(result.project_id)
     assert len(tasks) == 6 and len(activity) == 7
@@ -229,9 +260,13 @@ def test_midway_failure_rolls_back_and_same_id_retry_freezes(
     assert [task.created_at for task in tasks] == [
         datetime.fromisoformat(item["created_at"]) for item in frozen["tasks"]
     ]
-    with Session(engine) as session:
+    with tenant_session() as session:
         stored = session.get(
-            ProjectCreationIntent, (owner.id, uuid.UUID(key.split(".")[1]))
+            ProjectCreationIntent, (
+                TENANT_ID,
+                owner.id,
+                uuid.UUID(key.split(".")[1]),
+            )
         )
         assert stored is not None and stored.resolved == frozen
 
@@ -250,49 +285,45 @@ def test_concurrent_request_never_queues_to_restage(
     payload, key = request_for(), intent(owner)
     with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as pool:
         patch.setattr(creation, "stage_complete_creation", paused)
-        first = pool.submit(creation.create_or_retry, engine, owner, key, payload)
+        first = pool.submit(_create, owner, key, payload)
         try:
             assert entered.wait(10)
-            second = pool.submit(
-                creation.create_or_retry, engine, owner, key, payload
-            ).result(3)
+            second = pool.submit(_create, owner, key, payload).result(3)
             assert (
                 second.state == "processing"
             )  # R28 A-AC6, not a queued second creation
-            with Session(engine) as session:
-                assert creation.read_creation(session, owner, key).state == "processing"
+            with tenant_session() as session:
+                assert _read(session, owner, key).state == "processing"
         finally:
             release.set()
         result = first.result(10)
     assert result.state == "succeeded"
-    replay = creation.create_or_retry(engine, owner, key, payload)
+    replay = _create(owner, key, payload)
     assert replay.state == "succeeded" and replay.project_id == result.project_id
     assert tuple(map(len, rows(result.project_id))) == (6, 7)
 
 
 def test_conflicts_distinct_intents_and_delete_tombstone(owner: User) -> None:
     payload, key = request_for(), intent(owner)
-    first = creation.create_or_retry(engine, owner, key, payload)
+    first = _create(owner, key, payload)
     assert first.state == "succeeded"
     changed = payload.model_copy(deep=True)
     changed.project.name = "changed"
     with pytest.raises(HTTPException) as exc:
-        creation.create_or_retry(engine, owner, key, changed)
+        _create(owner, key, changed)
     assert exc.value.status_code == 409  # R11 A-AC7
-    other = creation.create_or_retry(engine, owner, intent(owner), request_for())
+    other = _create(owner, intent(owner), request_for())
     assert other.state == "succeeded" and other.project_id != first.project_id
-    with Session(engine) as session:
+    with tenant_session() as session:
         p = session.get(Project, first.project_id)
         assert p is not None
         session.delete(p)
         session.commit()
-    result = creation.create_or_retry(
-        engine, owner, key, payload.model_copy(update={"mode": "retry"})
-    )
+    result = _create(owner, key, payload.model_copy(update={"mode": "retry"}))
     assert result.state == "succeeded_deleted" and result.project_id == first.project_id
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert session.get(Project, first.project_id) is None
-        assert creation.read_creation(session, owner, key).state == "succeeded_deleted"
+        assert _read(session, owner, key).state == "succeeded_deleted"
 
 
 def test_owner_isolation_and_unknown(owner: User, authed_client) -> None:
@@ -300,18 +331,18 @@ def test_owner_isolation_and_unknown(owner: User, authed_client) -> None:
         id=uuid.uuid4(), username="detached-test-account", hashed_password="unused"
     )
     payload, key = request_for(), intent(owner)
-    creation.create_or_retry(engine, owner, key, payload)
-    with Session(engine) as session:
-        assert creation.read_creation(session, stranger, key).model_dump() == {
+    _create(owner, key, payload)
+    with tenant_session() as session:
+        assert _read(session, stranger, key).model_dump() == {
             "state": "unknown"
         }
-        assert creation.read_creation(
-            session, stranger, intent(owner)
-        ).model_dump() == {"state": "unknown"}
-        assert creation.read_creation(session, owner, intent(owner)).state == "unknown"
+        assert _read(session, stranger, intent(owner)).model_dump() == {
+            "state": "unknown"
+        }
+        assert _read(session, owner, intent(owner)).state == "unknown"
     for foreign in (key, intent(owner)):
         with pytest.raises(HTTPException) as exc:
-            creation.create_or_retry(engine, stranger, foreign, payload)
+            _create(stranger, foreign, payload)
         assert (exc.value.status_code, exc.value.detail) == (
             404,
             "创建意图不可用",
@@ -351,13 +382,11 @@ def test_commit_response_loss_reads_success_without_second_effects(
     with monkeypatch.context() as patch:
         patch.setattr(Session, "commit", lose_reply)
         with pytest.raises(ConnectionError):
-            creation.create_or_retry(engine, owner, key, payload)
-    with Session(engine) as session:
-        result = creation.read_creation(session, owner, key)
+            _create(owner, key, payload)
+    with tenant_session() as session:
+        result = _read(session, owner, key)
     assert result.state == "succeeded"  # R10 A-AC4/5
-    replay = creation.create_or_retry(
-        engine, owner, key, payload.model_copy(update={"mode": "retry"})
-    )
+    replay = _create(owner, key, payload.model_copy(update={"mode": "retry"}))
     assert replay.state == "succeeded" and replay.project_id == result.project_id
     assert tuple(map(len, rows(result.project_id))) == (6, 7)
 
@@ -366,7 +395,7 @@ def test_session_lock_crosses_commits_and_invalidated_writer_cannot_reconnect(
     owner: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     nonce = uuid.uuid4()
-    with creation.intent_session(engine, owner.id, nonce) as (session, held):
+    with creation.intent_session(engine, TENANT_ID, owner.id, nonce) as (session, held):
         assert held
         for _ in range(2):
             session.execute(text("SELECT 1"))
@@ -375,7 +404,7 @@ def test_session_lock_crosses_commits_and_invalidated_writer_cannot_reconnect(
                 assert (
                     other.scalar(
                         text("SELECT GET_LOCK(:name, 0)"),
-                        {"name": creation.lock_name(owner.id, nonce)},
+                        {"name": creation.lock_name(TENANT_ID, owner.id, nonce)},
                     )
                     != 1
                 )
@@ -391,26 +420,24 @@ def test_session_lock_crosses_commits_and_invalidated_writer_cannot_reconnect(
     with monkeypatch.context() as patch:
         patch.setattr(Session, "commit", disconnect)
         with pytest.raises(RuntimeError, match="禁止重新连接"):
-            creation.create_or_retry(engine, owner, key, payload)
-    with Session(engine) as session:
-        assert creation.read_creation(session, owner, key).state == "processing"
+            _create(owner, key, payload)
+    with tenant_session() as session:
+        assert _read(session, owner, key).state == "processing"
         assert (
             session.exec(
                 select(Project).where(Project.key == payload.project.key)
             ).first()
             is None
         )
-    result = creation.create_or_retry(
-        engine, owner, key, payload.model_copy(update={"mode": "retry"})
-    )
+    result = _create(owner, key, payload.model_copy(update={"mode": "retry"}))
     assert result.state == "succeeded"  # R28 A-AC5/6: orphan recovered only explicitly
 
 
 def test_automatic_sort_claim_survives_failure_explicit_sort_only(owner: User) -> None:
     payload, key = request_for(), intent(owner)
-    result = creation.create_or_retry(engine, owner, key, payload)
+    result = _create(owner, key, payload)
     assert result.state == "succeeded"
-    with Session(engine) as session:
+    with tenant_session() as session:
         p = session.get(Project, result.project_id)
         assert p is not None
         p.archived = True
@@ -418,25 +445,19 @@ def test_automatic_sort_claim_survives_failure_explicit_sort_only(owner: User) -
         session.add(p)
         session.commit()
     with pytest.raises(HTTPException):
-        creation.order_creation(
-            engine, owner, key, CreationOrderInput(order=-100, mode="automatic")
-        )
-    with Session(engine) as session:
+        _order(owner, key, CreationOrderInput(order=-100, mode="automatic"))
+    with tenant_session() as session:
         p = session.get(Project, result.project_id)
         assert p is not None
         p.archived = False
         session.add(p)
         session.commit()
-    creation.order_creation(
-        engine, owner, key, CreationOrderInput(order=-200, mode="automatic")
-    )
-    with Session(engine) as session:
+    _order(owner, key, CreationOrderInput(order=-200, mode="automatic"))
+    with tenant_session() as session:
         p = session.get(Project, result.project_id)
         assert p is not None and p.order == old_order
-    creation.order_creation(
-        engine, owner, key, CreationOrderInput(order=-300, mode="explicit")
-    )
-    with Session(engine) as session:
+    _order(owner, key, CreationOrderInput(order=-300, mode="explicit"))
+    with tenant_session() as session:
         p = session.get(Project, result.project_id)
         assert p is not None and p.order == -300
     assert tuple(map(len, rows(result.project_id))) == (6, 7)  # R11 A-AC2
@@ -467,7 +488,7 @@ def test_http_contract_and_unauthenticated_no_writes(owner: User, authed_client)
         ).status_code
         == 204
     )
-    with Session(engine) as session:
+    with tenant_session() as session:
         before = session.exec(
             select(func.count()).select_from(ProjectCreationIntent)
         ).one()
@@ -487,7 +508,7 @@ def test_http_contract_and_unauthenticated_no_writes(owner: User, authed_client)
             ).status_code
             == 401
         )
-    with Session(engine) as session:
+    with tenant_session() as session:
         assert (
             session.exec(select(func.count()).select_from(ProjectCreationIntent)).one()
             == before

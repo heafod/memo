@@ -1,6 +1,7 @@
 import sentry_sdk
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from starlette.middleware.cors import CORSMiddleware
 
@@ -8,6 +9,7 @@ from app.api.main import api_router
 from app.api.routes import auth, health
 from app.core.config import settings
 from app.core.validation import request_validation_exception_handler
+from app.tenancy import TenantScopeError
 
 
 def custom_generate_unique_id(route: APIRoute) -> str:
@@ -30,6 +32,15 @@ app = FastAPI(
 
 # R8：请求校验 422 的 msg 中文化（形态与状态码沿用框架默认）
 app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
+
+
+@app.exception_handler(TenantScopeError)
+async def tenant_scope_exception_handler(
+    request: Request, exc: TenantScopeError
+) -> JSONResponse:
+    del request
+    return JSONResponse(status_code=422, content={"detail": str(exc)})
+
 
 app.add_middleware(
     CORSMiddleware,

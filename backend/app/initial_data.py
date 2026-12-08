@@ -12,7 +12,7 @@ PR-4：全量演示种子幂等灌入，数据来自 ``app/seed_data.py``）。
 - comment.reactions 存成员 ref 列表 → 落库时映射为成员 UUID 字符串。
 
 Owner 衔接（调度方核定）：PR-3 已建最小 Owner 记录（email=FIRST_SUPERUSER，
-已挂 ``user.owner_member_id``）。种子灌入时对既有 Owner **就地更新展示字段**
+已挂 ``user.member_id``）。种子灌入时对既有 Owner **就地更新展示字段**
 （name/title/avatar_color/team_id/status/timezone），保留其 id 与 email 不变；
 其余成员按 seed 新增。
 
@@ -46,6 +46,7 @@ from app.models import (
     Team,
     User,
 )
+from app.tenancy import TenantSession, default_tenant_id
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -488,23 +489,16 @@ def init(db_engine: Engine | None = None) -> None:
     ``db_engine`` 缺省为全局业务库 engine（prestart/tenant #1）；测试或
     租户开通流程可显式传入目标租户库，避免绕过 SessionDep 的隐式全局连接。
     """
-    with Session(db_engine or engine) as session:
+    with TenantSession(db_engine or engine, tenant_id=default_tenant_id()) as session:
         user = crud.get_user_by_username(session, settings.FIRST_SUPERUSER)
         if user is None:
-            owner = _ensure_owner_member(session)
+            _ensure_owner_member(session)
             user = crud.create_user(
                 session,
                 username=settings.FIRST_SUPERUSER,
                 password=settings.FIRST_SUPERUSER_PASSWORD,
-                owner_member_id=owner.id,
             )
             logger.info("Created first superuser: %s", user.username)
-        elif user.owner_member_id is None:
-            owner = _ensure_owner_member(session)
-            user.owner_member_id = owner.id
-            session.add(user)
-            session.commit()
-            logger.info("Linked superuser %s to owner member", user.username)
 
         seed_domain_data(session)
         _seed_preferences(session, user)

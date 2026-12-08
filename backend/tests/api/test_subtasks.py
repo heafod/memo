@@ -28,6 +28,7 @@ from tests.api.test_snapshot_visibility import (
     _project_id,
     _snap,
 )
+from tests.multitenant import tenant_session
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def cp(authed_client: TestClient) -> Generator[dict[str, str]]:
 def _cleanup_all(ids: dict[str, str]) -> None:
     """注入行之外，再清掉测试经接口新建的子任务行与动态。"""
     task_id = uuid.UUID(ids["tasks"])
-    with Session(engine) as session:
+    with tenant_session() as session:
         sub_ids = [
             link.subtask_id
             for link in session.exec(
@@ -60,7 +61,7 @@ def _cleanup_all(ids: dict[str, str]) -> None:
             session.delete(act)
         session.commit()
     _cleanup(ids)
-    with Session(engine) as session:
+    with tenant_session() as session:
         for sid in sub_ids:
             row = session.get(Subtask, sid)
             if row is not None:
@@ -74,7 +75,7 @@ def _subs_in_snap(client: TestClient, task_id: str) -> list[dict[str, Any]]:
 
 
 def _sub_exists(sid: str) -> tuple[bool, bool]:
-    with Session(engine) as session:
+    with tenant_session() as session:
         row = session.get(Subtask, uuid.UUID(sid))
         link = session.exec(
             select(TaskSubtaskLink).where(TaskSubtaskLink.subtask_id == uuid.UUID(sid))
@@ -83,7 +84,7 @@ def _sub_exists(sid: str) -> tuple[bool, bool]:
 
 
 def _verbs(task_id: str) -> list[tuple[str, str]]:
-    with Session(engine) as session:
+    with tenant_session() as session:
         rows = session.exec(
             select(Activity)
             .where(Activity.task_id == uuid.UUID(task_id))
@@ -453,7 +454,7 @@ def _task_row(client: TestClient, task_id: str) -> dict[str, Any] | None:
 
 
 def _notifs(task_id: str) -> list[tuple[str, str | None, str]]:
-    with Session(engine) as session:
+    with tenant_session() as session:
         rows = session.exec(
             select(Notif).where(Notif.task_id == uuid.UUID(task_id))
         ).all()
@@ -461,7 +462,7 @@ def _notifs(task_id: str) -> list[tuple[str, str | None, str]]:
 
 
 def _tasks_in(project_id: uuid.UUID) -> int:
-    with Session(engine) as session:
+    with tenant_session() as session:
         return len(
             session.exec(select(Task).where(Task.project_id == project_id)).all()
         )
@@ -521,7 +522,7 @@ def test_convert_creates_task(
         assert [(v, e) for v, e in _verbs(tid) if v == "converted a subtask of"] == [
             ("converted a subtask of", f"into {t['key']}")
         ]
-        with Session(engine) as session:
+        with tenant_session() as session:
             new_acts = session.exec(
                 select(Activity).where(Activity.task_id == uuid.UUID(t["id"]))
             ).all()
@@ -632,7 +633,7 @@ def test_next_task_key_max_plus_one(
     created: list[str] = []
     forced_id: uuid.UUID | None = None
     try:
-        with Session(engine) as session:
+        with tenant_session() as session:
             forced = Task(
                 key="WEB-9001",
                 project_id=web_id,
@@ -659,7 +660,7 @@ def test_next_task_key_max_plus_one(
         for task_id in created:
             authed_client.delete(f"/api/tasks/{task_id}")
         if forced_id is not None:
-            with Session(engine) as session:
+            with tenant_session() as session:
                 row = session.get(Task, forced_id)
                 if row is not None:
                     session.delete(row)

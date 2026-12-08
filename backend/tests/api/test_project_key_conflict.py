@@ -10,12 +10,13 @@ from app.core.db import engine
 from app.crud_domain import ProjectKeyConflict, flush_new_project, make_project_key
 from app.models import Project
 from tests.api import test_duplicate as dup
+from tests.multitenant import tenant_session
 
 
 def test_flush_new_project_raises_on_duplicate_key(authed_client: TestClient) -> None:
     src = dup._create_project(authed_client)
     try:
-        with Session(engine) as session:
+        with tenant_session() as session:
             with pytest.raises(ProjectKeyConflict):
                 flush_new_project(
                     session, Project(key=src["key"], name="other", status="planning")

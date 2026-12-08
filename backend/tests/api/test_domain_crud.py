@@ -9,6 +9,7 @@
 import uuid
 
 from fastapi.testclient import TestClient
+from tests.multitenant import tenant_session
 
 
 def _snapshot(authed_client: TestClient) -> dict:
@@ -216,7 +217,7 @@ def test_task_delete_cascades_subtasks(authed_client: TestClient) -> None:  # R1
     from app.core.db import engine
     from app.models import Subtask, TaskSubtaskLink
 
-    with Session(engine) as session:
+    with tenant_session() as session:
         subtask = Subtask(title="级联子任务")
         session.add(subtask)
         session.commit()

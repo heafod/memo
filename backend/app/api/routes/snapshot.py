@@ -1,7 +1,7 @@
 """全量快照路由（R11：GET /api/snapshot，覆盖 R10 全实体 + 当前用户偏好，不分页）。
 
 R24 服务端可见性裁剪：可见性口径与前端 canSee 一致——项目非 private，或当前用户
-关联成员（``user.owner_member_id``）在项目成员中。不可见项目只下发裁剪行
+关联成员（``user.member_id``）在项目成员中。不可见项目只下发裁剪行
 （``ProjectHiddenPublic``）；不可见项目与已归档项目的任务、子任务、评论、文件、
 事件、通知、动态和保存视图都不下发；已归档的可见项目保留完整行（``archived: true``）。
 """
@@ -44,7 +44,7 @@ def get_snapshot(session: SessionDep, current_user: CurrentUser) -> Snapshot:
     projects = session.exec(select(Project)).all()
 
     # R24：可见性与「不下发子实体」的项目集合（canSee 口径见 app.visibility，R29 共用）
-    mine = visibility.my_project_ids(session, current_user)
+    mine = visibility.my_project_ids(session, current_user.member_id)
     hidden_ids = {p.id for p in projects if visibility.is_hidden(p, mine)}
     withheld_ids = hidden_ids | {p.id for p in projects if p.archived}
 

@@ -21,6 +21,7 @@ from tests.api.test_snapshot_visibility import (
     _snap,
 )
 from tests.api.test_subtasks import _cleanup_all, _inject_children, _new_member
+from tests.multitenant import tenant_session
 
 FORBID_EDIT = {"detail": "只能修改自己的评论"}
 FORBID_DEL = {"detail": "只能删除自己的评论"}
@@ -37,7 +38,7 @@ def web(authed_client: TestClient) -> Generator[dict[str, str]]:
 def other(authed_client: TestClient, web: dict[str, str]) -> Generator[str]:
     """同一任务上另一位成员写的评论。"""
     mid = _new_member(authed_client, "别人")
-    with Session(engine) as session:
+    with tenant_session() as session:
         c = Comment(
             task_id=uuid.UUID(web["tasks"]),
             by_id=uuid.UUID(mid),
@@ -48,7 +49,7 @@ def other(authed_client: TestClient, web: dict[str, str]) -> Generator[str]:
         session.commit()
         cid = str(c.id)
     yield cid
-    with Session(engine) as session:
+    with tenant_session() as session:
         row = session.get(Comment, uuid.UUID(cid))
         if row:
             session.delete(row)
@@ -57,7 +58,7 @@ def other(authed_client: TestClient, web: dict[str, str]) -> Generator[str]:
 
 
 def _text(cid: str) -> str | None:
-    with Session(engine) as session:
+    with tenant_session() as session:
         row = session.get(Comment, uuid.UUID(cid))
         return row.text if row else None
 

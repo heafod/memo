@@ -37,6 +37,7 @@ from app.models import (
     Task,
     TaskSubtaskLink,
 )
+from tests.multitenant import tenant_session
 
 HIDDEN_ROW_KEYS = {"id", "name", "icon", "color", "lead_id", "private", "member_ids"}
 FULL_ROW_KEYS = {
@@ -81,7 +82,7 @@ def _snap(client: TestClient) -> dict[str, Any]:
 
 
 def _project_id(key: str) -> uuid.UUID:
-    with Session(engine) as session:
+    with tenant_session() as session:
         project = session.exec(select(Project).where(Project.key == key)).one()
         return project.id
 
@@ -93,7 +94,7 @@ def _owner_member_id(snap: dict[str, Any]) -> uuid.UUID:
 def _inject_children(project_id: uuid.UUID, member_id: uuid.UUID) -> dict[str, str]:
     """向项目注入每类子实体各一条，返回 快照键 → 实体 id。"""
     tag = uuid.uuid4().hex[:8]
-    with Session(engine) as session:
+    with tenant_session() as session:
         task = Task(
             key=f"R24-{tag}",
             project_id=project_id,
@@ -139,7 +140,7 @@ def _inject_children(project_id: uuid.UUID, member_id: uuid.UUID) -> dict[str, s
 
 
 def _cleanup(ids: dict[str, str]) -> None:
-    with Session(engine) as session:
+    with tenant_session() as session:
         for model, key in (
             (Notif, "notifs"),
             (Event, "events"),
@@ -252,7 +253,7 @@ def test_project_becomes_full_when_viewer_joins(
     me = str(_owner_member_id(_snap(authed_client)))
     seed_members = _member_ids_in_db(cp_id)
     try:
-        with Session(engine) as session:
+        with tenant_session() as session:
             session.add(ProjectMemberLink(project_id=cp_id, member_id=uuid.UUID(me)))
             session.commit()
         snap = _snap(authed_client)
@@ -261,8 +262,13 @@ def test_project_becomes_full_when_viewer_joins(
         assert me in row["member_ids"]
         assert _present(snap, cp_children) == dict.fromkeys(CHILD_KEYS, True)
     finally:
-        with Session(engine) as session:
-            link = session.get(ProjectMemberLink, (cp_id, uuid.UUID(me)))
+        with tenant_session() as session:
+            link = session.exec(
+                select(ProjectMemberLink).where(
+                    ProjectMemberLink.project_id == cp_id,
+                    ProjectMemberLink.member_id == uuid.UUID(me),
+                )
+            ).first()
             if link is not None:
                 session.delete(link)
                 session.commit()
@@ -320,7 +326,7 @@ def test_visible_project_unaffected(
     assert row["archived"] is False
     assert sorted(row["member_ids"]) == sorted(_member_ids_in_db(web_id))
     assert _present(snap, web_children) == dict.fromkeys(CHILD_KEYS, True)
-    with Session(engine) as session:
+    with tenant_session() as session:
         db_tasks = session.exec(select(Task).where(Task.project_id == web_id)).all()
     assert {t["id"] for t in _children_of(snap, str(web_id))["tasks"]} == {
         str(t.id) for t in db_tasks
@@ -331,7 +337,7 @@ def test_every_visible_unarchived_project_is_full(
     authed_client: TestClient,
 ) -> None:  # R24
     snap = _snap(authed_client)
-    with Session(engine) as session:
+    with tenant_session() as session:
         projects = session.exec(select(Project)).all()
     hidden = {str(p.id) for p in projects if p.private}  # 种子管理员不在任何私有项目中
     for row in snap["projects"]:
@@ -365,7 +371,7 @@ def test_openapi_describes_hidden_project_row() -> None:  # R24
 def _member_ids_in_db(project_id: uuid.UUID) -> list[str]:
     from app.models import ProjectMemberLink
 
-    with Session(engine) as session:
+    with tenant_session() as session:
         links = session.exec(
             select(ProjectMemberLink).where(ProjectMemberLink.project_id == project_id)
         ).all()

@@ -145,11 +145,11 @@ def upload_file(
     task_id: Annotated[uuid.UUID | None, Form()] = None,
 ) -> FilePublic:
     upload = file
-    project = visibility.visible_project(session, current_user, project_id)
+    project = visibility.visible_project(session, current_user.member_id, project_id)
     if project is None:
         raise HTTPException(status_code=422, detail="所属项目不存在")
     if task_id is not None:
-        found = visibility.visible_task(session, current_user, task_id)
+        found = visibility.visible_task(session, current_user.member_id, task_id)
         if found is None:
             raise HTTPException(status_code=422, detail="关联任务不存在")
         if found[0].project_id != project_id:
@@ -190,7 +190,7 @@ def upload_file(
             name=dedupe_filename(name, existing),
             type=_EXT_TYPES[ext],
             size_bytes=size,
-            by_id=current_user.owner_member_id,
+            by_id=current_user.member_id,
         )
         partial.replace(target)
         session.add(record)
@@ -210,7 +210,10 @@ def download_file(
     record = session.get(FileRecord, file_id)
     if (
         record is None
-        or visibility.visible_project(session, current_user, record.project_id) is None
+        or visibility.visible_project(
+            session, current_user.member_id, record.project_id
+        )
+        is None
     ):
         raise HTTPException(status_code=404, detail="文件不存在")
     path = _content_path(record.id)
@@ -240,10 +243,15 @@ def rename_file(
     record = session.get(FileRecord, file_id)
     if (
         record is None
-        or visibility.visible_project(session, current_user, record.project_id) is None
+        or visibility.visible_project(
+            session, current_user.member_id, record.project_id
+        )
+        is None
     ):
         raise HTTPException(status_code=404, detail="文件不存在")
-    project = visibility.visible_project(session, current_user, record.project_id)
+    project = visibility.visible_project(
+        session, current_user.member_id, record.project_id
+    )
     assert project is not None  # 上面已判可见
     if project.archived:
         visibility.raise_archived()
@@ -279,10 +287,15 @@ def delete_file(
     record = session.get(FileRecord, file_id)
     if (
         record is None
-        or visibility.visible_project(session, current_user, record.project_id) is None
+        or visibility.visible_project(
+            session, current_user.member_id, record.project_id
+        )
+        is None
     ):
         raise HTTPException(status_code=404, detail="文件不存在")
-    project = visibility.visible_project(session, current_user, record.project_id)
+    project = visibility.visible_project(
+        session, current_user.member_id, record.project_id
+    )
     assert project is not None  # 上面已判可见
     if project.archived:
         visibility.raise_archived()
