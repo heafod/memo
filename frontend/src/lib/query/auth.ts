@@ -4,6 +4,7 @@ import { api, ApiError } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { queryClient } from './client';
 import { CREATION_SESSION_KEY, endCreationSession } from './creation-session';
+import { applySession, startSession } from './session';
 
 export type CurrentUser = components['schemas']['UserPublic'];
 export type LoginInput = components['schemas']['LoginIn'];
@@ -79,19 +80,18 @@ export function useLogin() {
       if (data === undefined) throw new ApiError(response.status, error);
       return data;
     },
-    onSuccess: result => {
+    onSuccess: async result => {
       endCreationSession();
       if (isTenantSelection(result)) {
-        queryClient.setQueryData(authKeys.me, null);
+        applySession(queryClient, authKeys.me, null);
         return;
       }
-      queryClient.clear();
-      queryClient.setQueryData(authKeys.me, result);
+      await startSession(queryClient, authKeys.me, result);
     },
   });
 }
 
-/** 切换租户：重签 Cookie 后清空跨租户缓存，快照按新 tid 重拉。 */
+/** 切换租户：重签 Cookie 后按新 tid 清空实体缓存，快照与已挂载观察者随后按新 key 重建。 */
 export function useSwitchTenant() {
   return useMutation({
     mutationFn: async (tenantId: string): Promise<CurrentUser> => {
@@ -101,10 +101,10 @@ export function useSwitchTenant() {
       if (data === undefined) throw new ApiError(response.status, error);
       return data;
     },
-    onSuccess: user => {
+    onSuccess: async user => {
       endCreationSession();
-      queryClient.clear();
-      queryClient.setQueryData(authKeys.me, user);
+      // 租户列表属于同一账号，保留其观察者与缓存。
+      await startSession(queryClient, authKeys.me, user, true);
     },
   });
 }
@@ -112,15 +112,18 @@ export function useSwitchTenant() {
 export function useLogout() {
   const navigate = useNavigate();
   return useMutation({
-    onMutate: () => endCreationSession('paused'),
+    onMutate: async () => {
+      endCreationSession('paused');
+      // 登出会清 Cookie：先取消在途查询，避免它们在无租户 Cookie 下返回 403。
+      await queryClient.cancelQueries();
+    },
     mutationFn: async (): Promise<void> => {
       const { response } = await api.POST('/api/auth/logout');
       if (!response.ok) throw new ApiError(response.status, undefined);
     },
     onSuccess: async () => {
       endCreationSession();
-      queryClient.clear();
-      queryClient.setQueryData(authKeys.me, null);
+      applySession(queryClient, authKeys.me, null);
       await navigate('/login', { replace: true });
     },
   });

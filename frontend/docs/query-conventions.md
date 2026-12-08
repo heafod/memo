@@ -23,30 +23,33 @@
 
 ## 认证（PR-8 已实现）
 
-| key              | 数据来源                               | 写入 / 失效                                                                                                      |
-| ---------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `['auth', 'me']` | `GET /api/auth/users/me`；401 → `null` | 登录成功 `setQueryData(user)`；登出与全局 401 `clear()` 后置 `null`；`staleTime: Infinity`（会话只经这三处变化） |
+| key              | 数据来源                               | 写入 / 失效                                                                                                                                     |
+| ---------------- | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `['auth', 'me']` | `GET /api/auth/users/me`；401 → `null` | 登录 / 切换租户 / 登出 `setQueryData` 写入身份，再移除其余会话缓存；全局 401 `clear()` 后置 `null`；`staleTime: Infinity`（会话只经这几处变化） |
+
+会话边界**不能**用 `queryClient.clear()`：它移除缓存里的 me query 后，已挂载的观察者仍绑在旧 query 上，收不到随后写入的新身份，登录页守卫因此停在 `/login` 不跳转。统一走 `src/lib/query/session.ts` 的 `applySession` / `startSession`：先写 me，再取消并移除其它会话 query；切换租户保留仍属同一账号的 `['auth','tenants']`。
 
 ## 实体 key（快照拆分；实体 hooks 自 PR-9a 起按本表实现）
 
-启动（登录后）**只拉一次** `GET /api/snapshot`，用 `setQueryData` 把各数组分别写入下表的实体 key；之后各视图只订阅实体 key，不直接订阅快照。某实体 key 被 invalidate 时：**有独立列表端点的实体只重拉该端点；没有的重拉快照**（重拉快照时同样拆分写回全部实体 key，保证一致）。
+启动（登录后）**只拉一次** `GET /api/snapshot`，用 `setQueryData` 把各数组分别写入下表的实体 key；之后各视图只订阅实体 key，不直接订阅快照。实体 key 的第二段是当前租户 `tid`（`src/lib/query/session.ts` 的 `tenantKey`）：**切租户后 key 全部改变**，上一个租户的缓存不会被新租户的页面、侧栏、前端搜索读到；失效仍用前缀 key（`['projects']` 命中 `['projects', tid]`）。某实体 key 被 invalidate 时：**有独立列表端点的实体只重拉该端点；没有的重拉快照**（重拉快照时同样拆分写回当前租户的全部实体 key，保证一致）。
 
-| 实体        | query key         | 数据来源（首次）    | invalidate 时重拉                                                      |
-| ----------- | ----------------- | ------------------- | ---------------------------------------------------------------------- |
-| members     | `['members']`     | 快照 `members`      | `GET /api/members`                                                     |
-| teams       | `['teams']`       | 快照 `teams`        | `GET /api/teams`                                                       |
-| projects    | `['projects']`    | 快照 `projects`     | `GET /api/projects`                                                    |
-| tasks       | `['tasks']`       | 快照 `tasks`        | `GET /api/tasks`                                                       |
-| subtasks    | `['subtasks']`    | 快照 `subtasks`     | 重拉快照（无独立端点）                                                 |
-| comments    | `['comments']`    | 快照 `comments`     | `GET /api/comments`                                                    |
-| activity    | `['activity']`    | 快照 `activity`     | 重拉快照（无独立端点）                                                 |
-| notifs      | `['notifs']`      | 快照 `notifs`       | `GET /api/notifs`                                                      |
-| files       | `['files']`       | 快照 `files`        | 重拉快照（无独立列表端点；`GET /api/files/{id}/content` 仅为内容下载） |
-| events      | `['events']`      | 快照 `events`       | 重拉快照（无独立列表端点；写端点 `POST/PUT/DELETE /api/events`）       |
-| savedViews  | `['savedViews']`  | 快照 `savedViews`   | 重拉快照（无独立列表端点；写端点 `POST/PUT/DELETE /api/saved-views`）  |
-| preferences | `['preferences']` | 快照 `preferences`  | `GET /api/preferences`                                                 |
-| 快照本身    | `['snapshot']`    | `GET /api/snapshot` | 仅作拆分源；不被视图订阅                                               |
+| 实体        | query key              | 数据来源（首次）    | invalidate 时重拉                                                      |
+| ----------- | ---------------------- | ------------------- | ---------------------------------------------------------------------- |
+| members     | `['members', tid]`     | 快照 `members`      | `GET /api/members`                                                     |
+| teams       | `['teams', tid]`       | 快照 `teams`        | `GET /api/teams`                                                       |
+| projects    | `['projects', tid]`    | 快照 `projects`     | `GET /api/projects`                                                    |
+| tasks       | `['tasks', tid]`       | 快照 `tasks`        | `GET /api/tasks`                                                       |
+| subtasks    | `['subtasks', tid]`    | 快照 `subtasks`     | 重拉快照（无独立端点）                                                 |
+| comments    | `['comments', tid]`    | 快照 `comments`     | `GET /api/comments`                                                    |
+| activity    | `['activity', tid]`    | 快照 `activity`     | 重拉快照（无独立端点）                                                 |
+| notifs      | `['notifs', tid]`      | 快照 `notifs`       | `GET /api/notifs`                                                      |
+| files       | `['files', tid]`       | 快照 `files`        | 重拉快照（无独立列表端点；`GET /api/files/{id}/content` 仅为内容下载） |
+| events      | `['events', tid]`      | 快照 `events`       | 重拉快照（无独立列表端点；写端点 `POST/PUT/DELETE /api/events`）       |
+| savedViews  | `['savedViews', tid]`  | 快照 `savedViews`   | 重拉快照（无独立列表端点；写端点 `POST/PUT/DELETE /api/saved-views`）  |
+| preferences | `['preferences', tid]` | 快照 `preferences`  | `GET /api/preferences`                                                 |
+| 快照本身    | `['snapshot', tid]`    | `GET /api/snapshot` | 仅作拆分源；不被视图订阅                                               |
 
-- key 命名与快照字段名一致（`savedViews` 取快照字段的驼峰名）；带参数的派生查询在实体 key 后追加对象，如 `['tasks', { projectId }]`，invalidate `['tasks']` 时一并失效。
+- key 命名与快照字段名一致（`savedViews` 取快照字段的驼峰名）；带参数的派生查询在实体 key 后追加对象，如 `['tasks', tid, { projectId }]`，invalidate `['tasks']` 时一并失效。
+- 读缓存与乐观写入必须使用 `entityKey(...)`（`src/lib/query/entities.ts`），不要写裸 `['projects']`：裸 key 会读到别的租户或写错当前租户的槽位。
 - 服务端为 last-write-wins：乐观更新可用，但 mutation 成功后仍须按上表失效以拉回服务端真值。
 - 后端新增独立列表端点时，更新本表「invalidate 时重拉」列并同批改实现。

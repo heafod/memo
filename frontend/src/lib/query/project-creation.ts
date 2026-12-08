@@ -8,7 +8,7 @@ import { isFullProject } from '@/lib/domain/tasks';
 import { authKeys, type CurrentUser, useMe } from './auth';
 import { queryClient } from './client';
 import { creationSession, isCreationSession } from './creation-session';
-import type { Project } from './entities';
+import { entityKey, type Project } from './entities';
 
 type Schemas = components['schemas'];
 export type CreationInput = Schemas['ProjectCreationInput'];
@@ -187,7 +187,7 @@ async function confirm(account: string, journal: CreationJournalV1, session: Ret
   const confirmed = apply(currentJournal(account, journal.intentId, session), data);
   save(account, confirmed);
   if (confirmed.creation.state === 'succeeded' && data.state === 'succeeded' && data.project) {
-    queryClient.setQueryData<Project[]>(['projects'], previous =>
+    queryClient.setQueryData<Project[]>(entityKey('projects'), previous =>
       previous?.some(p => p.id === data.project_id) ? previous : [...(previous ?? []), data.project].filter((p): p is Project => p !== null),
     );
   }
@@ -221,7 +221,9 @@ async function sort(account: string, journal: CreationJournalV1, session: Return
     if (latest.creation.state === 'succeeded') {
       const projectId = latest.creation.projectId;
       const order = journal.targetOrder;
-      queryClient.setQueryData<Project[]>(['projects'], previous => previous?.map(project => (project.id === projectId ? { ...project, order } : project)));
+      queryClient.setQueryData<Project[]>(entityKey('projects'), previous =>
+        previous?.map(project => (project.id === projectId ? { ...project, order } : project)),
+      );
     }
   } catch (e) {
     currentJournal(account, journal.intentId, session);
@@ -277,7 +279,7 @@ export function useProjectCreation(recover = false) {
       if (current.kind === 'unavailable') throw new Error(i18n.t('write.newProject.recovery.storage'));
       if (action.kind === 'start') {
         if (current.journal) throw new Error(i18n.t('write.newProject.recovery.pending'));
-        const others = (queryClient.getQueryData<Project[]>(['projects']) ?? []).filter(p => isFullProject(p) && !p.archived);
+        const others = (queryClient.getQueryData<Project[]>(entityKey('projects')) ?? []).filter(p => isFullProject(p) && !p.archived);
         const journal: CreationJournalV1 = {
           version: 1,
           intentId: `${account}.${crypto.randomUUID()}`,

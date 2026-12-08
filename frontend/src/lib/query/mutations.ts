@@ -4,7 +4,18 @@ import i18n from '@/i18n';
 import { api, ApiError, notifyUnauthorized } from '@/lib/api/client';
 import type { components } from '@/lib/api/schema';
 import { PROJECT_TREE_KEYS, queryClient } from './client';
-import type { Comment, FileItem, Member, Notif, Preferences, Project, Subtask, Task, Team } from './entities';
+import {
+  entityKey,
+  type Comment,
+  type FileItem,
+  type Member,
+  type Notif,
+  type Preferences,
+  type Project,
+  type Subtask,
+  type Task,
+  type Team,
+} from './entities';
 import { canSee, isFullProject } from '@/lib/domain/tasks';
 import { assertVisibleProject, HiddenProjectError, taskProject } from './visibility';
 
@@ -66,7 +77,7 @@ export function useUpdateTask() {
     },
     onMutate: async ({ id, patch }) => {
       await queryClient.cancelQueries({ queryKey: ['tasks'] });
-      return { rollback: optimistic<Task>(['tasks'], id, patch as Partial<Task>) };
+      return { rollback: optimistic<Task>(entityKey('tasks'), id, patch as Partial<Task>) };
     },
     onError: (e, v, ctx) => {
       ctx?.rollback();
@@ -85,13 +96,14 @@ export function useBulkUpdateTasks() {
       for (const id of ids) await unwrap(api.PATCH('/api/tasks/{task_id}', { params: { path: { task_id: id } }, body: patch }));
     },
     onMutate: async ({ ids, patch }) => {
+      const key = entityKey('tasks');
       await queryClient.cancelQueries({ queryKey: ['tasks'] });
-      const prev = queryClient.getQueryData<Task[]>(['tasks']);
-      queryClient.setQueryData<Task[]>(['tasks'], list => list?.map(x => (ids.includes(x.id) ? { ...x, ...(patch as Partial<Task>) } : x)));
-      return { prev };
+      const prev = queryClient.getQueryData<Task[]>(key);
+      queryClient.setQueryData<Task[]>(key, list => list?.map(x => (ids.includes(x.id) ? { ...x, ...(patch as Partial<Task>) } : x)));
+      return { prev, key };
     },
     onError: (e, _v, ctx) => {
-      if (ctx?.prev) queryClient.setQueryData(['tasks'], ctx.prev);
+      if (ctx?.prev) queryClient.setQueryData(ctx.key, ctx.prev);
       notifyError(e);
     },
   });
@@ -135,7 +147,7 @@ export function useUpdateProject(opts?: { networkErrorShort?: boolean }) {
     },
     onMutate: async ({ id, patch }) => {
       await queryClient.cancelQueries({ queryKey: ['projects'] });
-      return { rollback: optimistic<Project>(['projects'], id, patch as Partial<Project>) };
+      return { rollback: optimistic<Project>(entityKey('projects'), id, patch as Partial<Project>) };
     },
     onError: (e, _v, ctx) => {
       ctx?.rollback();
@@ -191,7 +203,7 @@ async function refetchAfterFailure(id: string, onGone?: (id: string) => void) {
   const p = fresh.find(x => x.id === id);
   const gone = !p || !isFullProject(p) || p.archived;
   if (gone) onGone?.(id);
-  else queryClient.setQueryData(['projects'], fresh);
+  else queryClient.setQueryData(entityKey('projects'), fresh);
   await Promise.all(PROJECT_TREE_KEYS.filter(k => gone || k[0] !== 'projects').map(queryKey => queryClient.invalidateQueries({ queryKey })));
 }
 
@@ -271,7 +283,7 @@ export function useToggleFav() {
       return unwrap(api.PATCH('/api/tasks/{task_id}', { params: { path: { task_id: v.id } }, body: { fav: v.fav } }));
     },
     onMutate: async v => {
-      const key = v.kind === 'project' ? ['projects'] : ['tasks'];
+      const key = v.kind === 'project' ? entityKey('projects') : entityKey('tasks');
       await queryClient.cancelQueries({ queryKey: key });
       return { rollback: optimistic<{ id: string; fav: boolean }>(key, v.id, { fav: v.fav }) };
     },
@@ -326,7 +338,7 @@ export function useToggleReaction(meId: string | null | undefined) {
     },
     onMutate: async ({ comment, emoji }) => {
       await queryClient.cancelQueries({ queryKey: ['comments'] });
-      const cur = queryClient.getQueryData<Comment[]>(['comments'])?.find(c => c.id === comment.id) ?? comment;
+      const cur = queryClient.getQueryData<Comment[]>(entityKey('comments'))?.find(c => c.id === comment.id) ?? comment;
       const reactions: Record<string, string[]> = { ...cur.reactions };
       if (meId) {
         const ids = reactions[emoji] ?? [];
@@ -334,7 +346,7 @@ export function useToggleReaction(meId: string | null | undefined) {
         if (next.length) reactions[emoji] = next;
         else delete reactions[emoji];
       }
-      return { rollback: optimistic<Comment>(['comments'], comment.id, { reactions }) };
+      return { rollback: optimistic<Comment>(entityKey('comments'), comment.id, { reactions }) };
     },
     onError: (e, _v, ctx) => {
       ctx?.rollback();
@@ -367,7 +379,7 @@ export function useUpdateSubtask() {
     },
     onMutate: async ({ sub, patch }) => {
       await queryClient.cancelQueries({ queryKey: ['subtasks'] });
-      return { rollback: optimistic<Subtask>(['subtasks'], sub.id, patch) };
+      return { rollback: optimistic<Subtask>(entityKey('subtasks'), sub.id, patch) };
     },
     onError: (e, _v, ctx) => {
       ctx?.rollback();
@@ -484,7 +496,7 @@ export function useDuplicateTask() {
       }
       duplicateInflight.add(taskId);
       try {
-        const task = (queryClient.getQueryData<Task[]>(['tasks']) ?? []).find(x => x.id === taskId);
+        const task = (queryClient.getQueryData<Task[]>(entityKey('tasks')) ?? []).find(x => x.id === taskId);
         if (!task) throw new HiddenProjectError();
         assertVisibleProject(task.project_id);
         return await unwrap(api.POST('/api/tasks/{task_id}/duplicate', { params: { path: { task_id: taskId } } }));
@@ -531,19 +543,20 @@ export function useUpdatePreferences() {
       return unwrap(api.PUT('/api/preferences', { body: { data } }));
     },
     onMutate: async data => {
+      const key = entityKey('preferences');
       await queryClient.cancelQueries({ queryKey: ['preferences'] });
-      const prev = queryClient.getQueryData<Preferences>(['preferences']);
-      queryClient.setQueryData(['preferences'], data);
-      return { prev };
+      const prev = queryClient.getQueryData<Preferences>(key);
+      queryClient.setQueryData(key, data);
+      return { prev, key };
     },
     onError: (e, _v, ctx) => {
-      if (ctx?.prev !== undefined) queryClient.setQueryData(['preferences'], ctx.prev);
+      if (ctx?.prev !== undefined) queryClient.setQueryData(ctx.key, ctx.prev);
       notifyError(e);
     },
-    onSuccess: res => {
+    onSuccess: (res, _data, ctx) => {
       // PreferencesPublic = { data }; 快照里 preferences 是 data 本体
       const body = res as { data?: Preferences };
-      queryClient.setQueryData(['preferences'], body.data ?? res);
+      queryClient.setQueryData(ctx?.key ?? entityKey('preferences'), body.data ?? res);
     },
   });
 }
@@ -562,7 +575,7 @@ export function useMarkNotifRead() {
     },
     onMutate: async ({ id, read }) => {
       await queryClient.cancelQueries({ queryKey: ['notifs'] });
-      const rollback = optimistic<Notif>(['notifs'], id, { read });
+      const rollback = optimistic<Notif>(entityKey('notifs'), id, { read });
       return { rollback };
     },
     onError: (e, _v, ctx) => {
@@ -578,13 +591,14 @@ export function useMarkAllNotifsRead() {
     meta: { invalidates: [['notifs']] as const },
     mutationFn: async () => unwrap(api.POST('/api/notifs/read-all', {})),
     onMutate: async () => {
+      const key = entityKey('notifs');
       await queryClient.cancelQueries({ queryKey: ['notifs'] });
-      const prev = queryClient.getQueryData<Notif[]>(['notifs']);
-      queryClient.setQueryData<Notif[]>(['notifs'], list => list?.map(n => ({ ...n, read: true })));
-      return { prev };
+      const prev = queryClient.getQueryData<Notif[]>(key);
+      queryClient.setQueryData<Notif[]>(key, list => list?.map(n => ({ ...n, read: true })));
+      return { prev, key };
     },
     onError: (e, _v, ctx) => {
-      if (ctx?.prev !== undefined) queryClient.setQueryData(['notifs'], ctx.prev);
+      if (ctx?.prev !== undefined) queryClient.setQueryData(ctx.key, ctx.prev);
       notifyError(e);
     },
   });
@@ -607,7 +621,7 @@ export function useUpdateMember() {
       unwrap(api.PATCH('/api/members/{member_id}', { params: { path: { member_id: id } }, body: patch })),
     onMutate: async ({ id, patch }) => {
       await queryClient.cancelQueries({ queryKey: ['members'] });
-      const rollback = optimistic<Member>(['members'], id, patch as Partial<Member>);
+      const rollback = optimistic<Member>(entityKey('members'), id, patch as Partial<Member>);
       return { rollback };
     },
     onError: (e, _v, ctx) => {
@@ -645,7 +659,7 @@ export function useUpdateTeam() {
       unwrap(api.PATCH('/api/teams/{team_id}', { params: { path: { team_id: id } }, body: patch })),
     onMutate: async ({ id, patch }) => {
       await queryClient.cancelQueries({ queryKey: ['teams'] });
-      const rollback = optimistic<Team>(['teams'], id, patch as Partial<Team>);
+      const rollback = optimistic<Team>(entityKey('teams'), id, patch as Partial<Team>);
       return { rollback };
     },
     onError: (e, _v, ctx) => {
