@@ -94,19 +94,21 @@ def missing_admin_vars(
 
 def bootstrap_env_errors(settings: Settings) -> list[str]:
     """管理员环境变量校验：返回中文错误原因列表（空列表即通过）。"""
-    from app.core.security import check_password_policy
+    from app.core.security import PASSWORD_MAX_BYTES, check_password_policy
 
     errors = [
         _missing_admin_message(name)
         for name in _REQUIRED_ADMIN_VARS
         if name not in settings.model_fields_set
     ]
-    if "FIRST_SUPERUSER_PASSWORD" in settings.model_fields_set and not (
-        check_password_policy(settings.FIRST_SUPERUSER_PASSWORD)
-    ):
-        errors.append(
-            f"环境变量 FIRST_SUPERUSER_PASSWORD 不符合密码策略：{PASSWORD_POLICY_MESSAGE}"
-        )
+    if "FIRST_SUPERUSER_PASSWORD" in settings.model_fields_set:
+        password = settings.FIRST_SUPERUSER_PASSWORD
+        if len(password.encode("utf-8")) > PASSWORD_MAX_BYTES:
+            errors.append("环境变量 FIRST_SUPERUSER_PASSWORD 超过 72 字节")
+        elif not check_password_policy(password):
+            errors.append(
+                f"环境变量 FIRST_SUPERUSER_PASSWORD 不符合密码策略：{PASSWORD_POLICY_MESSAGE}"
+            )
     return errors
 
 

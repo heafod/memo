@@ -7,9 +7,16 @@ import uuid
 from pwdlib.exceptions import UnknownHashError
 from sqlmodel import Session, select
 
-from app.core.security import get_password_hash, verify_password
+from app.core.security import (
+    get_password_hash,
+    password_too_long,
+    verify_password,
+)
 
 from .models import PlatformUser, Tenant, TenantMembership
+
+# 不存在用户也执行一次 bcrypt，抹平登录耗时差异（login500 AC-L3）。
+DUMMY_PASSWORD_HASH = get_password_hash("login500-dummy-password-not-used")
 
 
 def get_platform_user_by_username(
@@ -28,7 +35,12 @@ def get_platform_user_by_id(
 
 def authenticate(session: Session, username: str, password: str) -> PlatformUser | None:
     user = get_platform_user_by_username(session, username)
+    # bcrypt 5.0 对 >72 B 抛 ValueError：先拒绝，避免无谓哈希与异常路径。
+    if password_too_long(password):
+        return None
     if user is None or user.status != "active":
+        # 用户不存在也走一次 bcrypt，避免靠耗时枚举账号。
+        verify_password(password, DUMMY_PASSWORD_HASH)
         return None
     try:
         verified, _ = verify_password(password, user.hashed_password)

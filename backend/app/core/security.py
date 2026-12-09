@@ -25,6 +25,10 @@ SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600  # 会话 Cookie 最长寿命：7 天
 _PASSWORD_MIN_LENGTH = 10
 _PASSWORD_DIGIT_OR_SYMBOL = re.compile(r"[0-9]|[!-/:-@\[-`{-~]")
 
+# bcrypt 5.0 对超过 72 字节的口令直接抛 ValueError（login500）
+PASSWORD_MAX_BYTES = 72
+PASSWORD_TOO_LONG_MESSAGE = "密码不能超过 72 字节"
+
 
 def verify_password(
     plain_password: str, hashed_password: str
@@ -41,6 +45,11 @@ def check_password_policy(password: str) -> bool:
     return len(password) >= _PASSWORD_MIN_LENGTH and bool(
         _PASSWORD_DIGIT_OR_SYMBOL.search(password)
     )
+
+
+def password_too_long(password: str) -> bool:
+    """密码是否超过 bcrypt 可处理的 72 字节（按 UTF-8 字节数）。"""
+    return len(password.encode("utf-8")) > PASSWORD_MAX_BYTES
 
 
 def _serializer() -> URLSafeTimedSerializer:

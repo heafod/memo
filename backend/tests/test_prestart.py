@@ -15,6 +15,7 @@
 """
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -33,6 +34,7 @@ from app import crud
 from app.backend_pre_start import (
     DB_NAME_MAX_LENGTH,
     SETTINGS_ENV_FILE,
+    _fail,
     bootstrap_env_errors,
     database_name_errors,
     missing_admin_vars,
@@ -108,6 +110,56 @@ def test_bootstrap_accepts_valid_admin() -> None:  # R14, R12
         )
     )
     assert errors == []
+
+
+P72 = "A1!" + "a" * 69
+P73 = "A1!" + "a" * 70
+
+
+def test_bootstrap_accepts_72_byte_admin_password() -> None:
+    errors = bootstrap_env_errors(
+        _settings(
+            FIRST_SUPERUSER="admin@example.com",
+            FIRST_SUPERUSER_PASSWORD=P72,
+        )
+    )
+    assert errors == []
+
+
+def test_bootstrap_rejects_73_byte_admin_password() -> None:
+    errors = bootstrap_env_errors(
+        _settings(
+            FIRST_SUPERUSER="admin@example.com",
+            FIRST_SUPERUSER_PASSWORD=P73,
+        )
+    )
+    assert errors == ["环境变量 FIRST_SUPERUSER_PASSWORD 超过 72 字节"]
+
+
+def test_overlong_password_failure_logs_at_error_level(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    errors = bootstrap_env_errors(
+        _settings(
+            FIRST_SUPERUSER="admin@example.com",
+            FIRST_SUPERUSER_PASSWORD=P73,
+        )
+    )
+    assert errors
+    logger = logging.getLogger("app.backend_pre_start")
+    monkeypatch.setattr(logger, "disabled", False)
+    caplog.set_level(logging.INFO, logger="app.backend_pre_start")
+    with pytest.raises(SystemExit) as info:
+        _fail(errors)
+    assert info.value.code == 1
+
+    records = [r for r in caplog.records if r.name == "app.backend_pre_start"]
+    assert records
+    assert all(r.levelno == logging.ERROR for r in records)
+    messages = [r.getMessage() for r in records]
+    assert any("超过 72 字节" in m for m in messages)
+    assert any("prestart 已中止（退出码 1）" in m for m in messages)
 
 
 def test_settings_errors_are_chinese(
@@ -239,6 +291,21 @@ def test_pre_start_exits_nonzero_on_weak_password(
     )
     assert proc.returncode != 0
     assert "不符合密码策略：密码至少 10 位且须含数字或符号" in proc.stderr
+
+
+def test_pre_start_exits_nonzero_on_overlong_password() -> None:
+    proc = _run_pre_start(
+        {
+            "FIRST_SUPERUSER": "admin@example.com",
+            "FIRST_SUPERUSER_PASSWORD": P73,
+        }
+    )
+    assert proc.returncode != 0
+    assert (
+        "prestart 失败：环境变量 FIRST_SUPERUSER_PASSWORD 超过 72 字节" in proc.stderr
+    )
+    assert "prestart 已中止（退出码 1）" in proc.stderr
+    assert "Traceback" not in proc.stderr
 
 
 @pytest.mark.parametrize(
