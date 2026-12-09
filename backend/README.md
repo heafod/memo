@@ -39,7 +39,7 @@ $ uv run bash scripts/format.sh
 
 ## 批次 A：创建意图迁移与回退
 
-新增 revision `a20261117` 只创建 `project_creation_intent` 及索引/约束，不回填历史项目、任务或权限数据，不将旧空项目登记为未决意图。旧 `POST /api/projects` 保留；新客户端使用账号限定的持久意图接口，不接收任意任务数组。
+新增 revision `m20261206→m20261207→m20261208` 只创建 `project_creation_intent` 及索引/约束，不回填历史项目、任务或权限数据，不将旧空项目登记为未决意图。旧 `POST /api/projects` 保留；新客户端使用账号限定的持久意图接口，不接收任意任务数组。
 
 生产升级前应暂停写入，使用受控备份流程备份并验证恢复；先在独占测试实例验证旧 revision→新 revision，逐表比较业务数据与权限/顺序/动态。不要把开发测试的 `downgrade base` 用在实际/生产库。
 
