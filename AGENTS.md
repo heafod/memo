@@ -77,15 +77,14 @@
   - `src/data/seed.js` 演示种子数据
   - `src/styles/` 按层叠顺序引入的 CSS
 - `intent/` 意图仓库：每个产品变更的意图文件及其模板与流程说明
-- `.agents/skills/` 宿主技能池（宿主工具从这里发现技能）：第三方工程技能 + 自建 `capture-intent`（意图捕获入口）、`intent-to-spec`（意图转规格）、`fastapi-fullstack-scaffold`（FastAPI 全栈脚手架，锁定模板版本），清单见其 README.md；`skills/` 自建知识与 SOP（不经宿主发现）：`claude-academy-course-fetcher`（业务技能）、`skill-discovery`（技能选型 SOP，**临时沉淀，非项目长期工程技能**）；`docs/` 参考资料与课程译文（只读）
+- `.agents/skills/` 宿主技能池（宿主工具从这里发现技能）：第三方工程技能 + 自建 `capture-intent`（意图捕获入口）、`intent-to-spec`（意图转规格）、`fastapi-fullstack-scaffold`（FastAPI 全栈脚手架，锁定模板版本），清单见其 README.md；`skills/` 自建知识与 SOP（不经宿主发现）：`claude-academy-course-fetcher`（业务技能）；`docs/` 参考资料与课程译文（只读）
 
 ## Agent 易错事项
 
 - npm 命令在 `prototype/`（原型）或 `frontend/`（生产前端，Node 22）下执行，不是仓库根目录；两者各有 package.json 与锁文件。后端命令在 `backend/` 下经 `uv run`。
-- GitHub Actions 只执行仓库根目录 `.github/workflows/` 下的工作流；现有的 `prototype/.github/workflows/ci.yml` 在本仓库中不会被触发，调整 CI 时需在根目录重建。
+- GitHub Actions 只执行仓库根目录 `.github/workflows/` 下的工作流，调整 CI 时需在根目录重建。
 - 不要提交 `dist/`、`node_modules/`、`.venv/`（已在忽略清单）。
 - 不要改动 `docs/ai-native-sdlc-zh/` 的译文内容。
-- `skills/skill-discovery/` 是临时沉淀，不作为项目长期工程技能，不在本文件挂接任何约定（联动已撤）。
 - 技能调用只写技能名（如 grill-me、frontend-design），不写 `.agents/skills/`、`skills/` 等路径，也不写「从哪些目录挑选」——宿主工具自标准技能目录解析；目录指称仅用于描述仓库结构与脚手架交付物。
 - 临时与交接文件统一存放于仓库根 `.tmp/`（已在忽略清单）；任何文件不写入项目之外的位置（包括系统临时目录）——技能自带的路径默认以本约定为准。
 - 本机无 Docker 时不要擅自 `apt install docker*`；compose 冒烟以 CI `compose-smoke` job / 有 Docker 的机器上的 `verify-compose.sh` 为准。
