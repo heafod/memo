@@ -42,11 +42,15 @@ AGENTS.md
 README.md
 docs/mcp.md
 .gitignore
+prototype/.github/workflows/ci.yml
+skills/skill-discovery/SKILL.md
+skills/skill-discovery/references/knowledge-base.md
+skills/skill-discovery/references/source-profiles.md
 ```
 
 结构说明：`backend/`（`app/main.py`、`app/core/`、`app/models.py`、`app/crud.py`、`app/api/deps.py`、`app/api/routes/`（auth、snapshot、tasks、projects、members、teams、comments、activity、notifs、files、events、saved-views、preferences）、`app/alembic/`、`app/initial_data.py`、`tests/`、`Dockerfile`、`pyproject.toml`、`alembic.ini`）；`frontend/`（`src/main.tsx`、`src/App.tsx`、路由与页面模块、`src/components/ui/`（shadcn CLI 生成进仓）、业务组件、`src/lib/`（api / query）、`src/i18n/`、`index.html`、`package.json`、`tsconfig.json`、`vite.config.ts`、Tailwind 配置、`components.json`、`public/`）。
 
-**不动**：`prototype/`（只读转换源）、`docs/`、`skills/`、`.agents/`、`DESIGN.md` 与 `prototype/src/styles/tokens.css`（token 权威源，前端做映射不改源）。
+**不动**：`prototype/`（只读转换源）、`docs/`、`skills/`、`.agents/`、`DESIGN.md` 与 `prototype/src/styles/tokens.css`（token 权威源，前端做映射不改源）。**例外（交付清理，2026-12-10）**：删除 `prototype/.github/workflows/ci.yml` 与 `skills/skill-discovery/`（3 个文件；后者为临时沉淀，AGENTS.md 已去引用）。
 
 ## 工作顺序（首版第 1–15 批已合并；第 16–22 批为原型缺口迭代，依据 FRIDAY 1347 和用户 1403 拍板；后端批次各自携带其覆盖 R# 的测试，docstring 标注、随 PR 跑绿）
 
