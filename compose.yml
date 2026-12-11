@@ -39,6 +39,29 @@ services:
       - --collation-server=utf8mb4_0900_ai_ci
       - --default-authentication-plugin=mysql_native_password
 
+  # 一次性服务：db 健康后以 root 幂等预建控制面库并授权（库名随 MYSQL_DATABASE 派生），
+  # 消除 prestart 备份阶段访问 <db>_control 的 1044；失败则 prestart 不启动
+  init-control-db:
+    image: mysql:8.0.46
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Variable not set}
+      MYSQL_DATABASE: ${MYSQL_DATABASE-app}
+    entrypoint:
+      - bash
+      - -c
+      - |
+        if [[ ! "$${MYSQL_DATABASE}" =~ ^[A-Za-z_][A-Za-z0-9_]{0,63}$$ ]]; then
+          echo "跳过控制库预建：MYSQL_DATABASE 为空或非法（须 1–64 位 ASCII 字母、数字或下划线，且以字母或下划线开头），交由 prestart 中文报错"
+          exit 0
+        fi
+        MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" mysql --protocol=TCP --host=db --port=3306 --user=root \
+          --execute="CREATE DATABASE IF NOT EXISTS \`$${MYSQL_DATABASE}_control\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci; GRANT ALL PRIVILEGES ON \`$${MYSQL_DATABASE}_control\`.* TO 'memo'@'%'; FLUSH PRIVILEGES;"
+    command: []
+    restart: "no"
+
   # 一次性服务：等待数据库 → alembic upgrade head → initial_data（幂等，
   # 既有管理员不覆盖密码、Owner 不重复）；失败则 backend 不启动
   prestart:
@@ -48,9 +71,10 @@ services:
       dockerfile: Dockerfile
     depends_on:
       db:
-        # 先校验配置再等待数据库：空值/非法库名由 prestart 中文报错并非零退出；
-        # prestart 内部仍会等待数据库就绪后才迁移。
+        # init-control-db 已等到 db 健康并建好控制库；空值/非法库名仍由 prestart 中文报错并非零退出。
         condition: service_started
+      init-control-db:
+        condition: service_completed_successfully
     command: bash scripts/prestart.sh
     environment: *backend-env
     restart: "no"
