@@ -46,6 +46,8 @@ prototype/.github/workflows/ci.yml
 skills/skill-discovery/SKILL.md
 skills/skill-discovery/references/knowledge-base.md
 skills/skill-discovery/references/source-profiles.md
+artifacts/index-inventory-before.tsv
+artifacts/index-inventory.tsv
 ```
 
 结构说明：`backend/`（`app/main.py`、`app/core/`、`app/models.py`、`app/crud.py`、`app/api/deps.py`、`app/api/routes/`（auth、snapshot、tasks、projects、members、teams、comments、activity、notifs、files、events、saved-views、preferences）、`app/alembic/`、`app/initial_data.py`、`tests/`、`Dockerfile`、`pyproject.toml`、`alembic.ini`）；`frontend/`（`src/main.tsx`、`src/App.tsx`、路由与页面模块、`src/components/ui/`（shadcn CLI 生成进仓）、业务组件、`src/lib/`（api / query）、`src/i18n/`、`index.html`、`package.json`、`tsconfig.json`、`vite.config.ts`、Tailwind 配置、`components.json`、`public/`）。
