@@ -92,6 +92,34 @@ jobs:
         run: uv sync --frozen
       - name: Lint
         run: uv run bash scripts/lint.sh
+      - name: Prepare control database
+        run: |
+          uv run python - <<'PY'
+          import os
+
+          import pymysql
+
+          conn = pymysql.connect(
+              host="127.0.0.1",
+              port=3306,
+              user="root",
+              password=os.environ["MYSQL_ROOT_PASSWORD"],
+              autocommit=True,
+          )
+          try:
+              with conn.cursor() as cur:
+                  cur.execute(
+                      "CREATE DATABASE IF NOT EXISTS `app_control` "
+                      "CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci"
+                  )
+                  cur.execute(
+                      "GRANT ALL PRIVILEGES ON `app_control`.* TO 'memo'@'%'"
+                  )
+                  cur.execute("FLUSH PRIVILEGES")
+          finally:
+              conn.close()
+          print("app_control ready")
+          PY
       - name: Migrate + initial data
         run: uv run bash scripts/prestart.sh
       - name: Tests（含迁移升降级与冒烟）
