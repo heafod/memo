@@ -75,6 +75,48 @@ COMPOSITE_FKS = (
     ),
 )
 
+TENANT_COLUMN_FKS = (
+    ("fk_member_tenant_team", "member", "team", "team_id"),
+    ("fk_project_tenant_team", "project", "team", "team_id"),
+    ("fk_project_tenant_lead", "project", "member", "lead_id"),
+    ("fk_task_tenant_assignee", "task", "member", "assignee_id"),
+    ("fk_subtask_tenant_assignee", "subtask", "member", "assignee_id"),
+    ("fk_comment_tenant_by", "comment", "member", "by_id"),
+    ("fk_activity_tenant_by", "activity", "member", "by_id"),
+    ("fk_activity_tenant_task", "activity", "task", "task_id"),
+    ("fk_notif_tenant_by", "notif", "member", "by_id"),
+    ("fk_notif_tenant_task", "notif", "task", "task_id"),
+    ("fk_notif_tenant_project", "notif", "project", "project_id"),
+    ("fk_file_tenant_task", "file", "task", "task_id"),
+    ("fk_file_tenant_by", "file", "member", "by_id"),
+    ("fk_event_tenant_project", "event", "project", "project_id"),
+    (
+        "fk_project_creation_intent_tenant_project",
+        "project_creation_intent",
+        "project",
+        "project_id",
+    ),
+)
+
+TENANT_INDEX_TABLES = (
+    "activity",
+    "comment",
+    "event",
+    "file",
+    "member",
+    "notif",
+    "preference",
+    "project",
+    "project_creation_intent",
+    "project_member_link",
+    "saved_view",
+    "subtask",
+    "task",
+    "task_dep_link",
+    "task_subtask_link",
+    "team",
+)
+
 LINK_PRIMARY_KEYS = {
     "project_member_link": ("tenant_id", "project_id", "member_id"),
     "task_dep_link": ("tenant_id", "task_id", "depends_on_task_id"),
@@ -102,6 +144,21 @@ def _unique_indexes(
             "SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) "
             "FROM information_schema.STATISTICS "
             "WHERE TABLE_SCHEMA = :schema AND TABLE_NAME = :table AND NON_UNIQUE = 0 "
+            "GROUP BY INDEX_NAME"
+        ),
+        {"schema": schema, "table": table},
+    ).all()
+    return {str(name): tuple(str(cols).split(",")) for name, cols in rows}
+
+
+def _all_indexes(
+    connection: Connection, schema: str, table: str
+) -> dict[str, tuple[str, ...]]:
+    rows = connection.execute(
+        text(
+            "SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) "
+            "FROM information_schema.STATISTICS "
+            "WHERE TABLE_SCHEMA = :schema AND TABLE_NAME = :table "
             "GROUP BY INDEX_NAME"
         ),
         {"schema": schema, "table": table},
@@ -227,19 +284,55 @@ def test_business_tables_are_tenant_scoped() -> None:
             ], (name, by_name[name])
             assert rules[name] == "CASCADE", (name, rules[name])
 
-        composite_names = {item[0] for item in COMPOSITE_FKS}
-        for name, table, column, _parent, _parent_column in fks:
-            if name in composite_names:
-                continue
-            if table in TENANT_TABLE_NAMES and column in {
-                "team_id",
-                "lead_id",
-                "assignee_id",
-                "by_id",
-                "task_id",
-                "project_id",
-            }:
-                assert rules[name] == "SET NULL", (name, table, column, rules[name])
+        for name, table, parent, column in TENANT_COLUMN_FKS:
+            assert name in by_name, name
+            assert by_name[name] == [
+                (table, "tenant_id", parent, "tenant_id"),
+                (table, column, parent, "id"),
+            ], (name, by_name[name])
+            assert rules[name] == "RESTRICT", (name, rules[name])
+
+        composite_names = {item[0] for item in COMPOSITE_FKS} | {
+            item[0] for item in TENANT_COLUMN_FKS
+        }
+        assert len(composite_names) == 27
+        tenant_scoped_single = {
+            (table, column)
+            for name, table, column, _parent, _parent_column in fks
+            if name not in composite_names
+            and (table, column)
+            in {
+                ("member", "team_id"),
+                ("project", "team_id"),
+                ("project", "lead_id"),
+                ("task", "assignee_id"),
+                ("subtask", "assignee_id"),
+                ("comment", "by_id"),
+                ("activity", "by_id"),
+                ("activity", "task_id"),
+                ("notif", "by_id"),
+                ("notif", "task_id"),
+                ("notif", "project_id"),
+                ("file", "task_id"),
+                ("file", "by_id"),
+                ("event", "project_id"),
+                ("project_creation_intent", "project_id"),
+            }
+        }
+        assert tenant_scoped_single == set()
+        preference_fks = [
+            (table, column, parent, parent_column)
+            for name, table, column, parent, parent_column in fks
+            if table == "preference" and name not in composite_names
+        ]
+        assert preference_fks == [("preference", "user_id", "user", "id")]
+
+        for table in TENANT_INDEX_TABLES:
+            index_names = _all_indexes(connection, schema, table)
+            assert f"ix_{table}_tenant_id" not in index_names, table
+        for _name, table, _parent, column in TENANT_COLUMN_FKS:
+            index_names = _all_indexes(connection, schema, table)
+            assert ("tenant_id", column) in index_names.values(), (table, column)
 
 
 def test_global_user_and_control_schema() -> None:
