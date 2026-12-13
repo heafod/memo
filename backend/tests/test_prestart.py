@@ -463,14 +463,27 @@ def _compose() -> dict:
 
 def test_compose_prestart_wiring() -> None:  # R14
     services = _compose()["services"]
-    assert set(services) == {"db", "prestart", "backend", "frontend"}
+    assert set(services) == {
+        "db",
+        "init-control-db",
+        "prestart",
+        "backend",
+        "frontend",
+    }
     assert "mysqladmin" in " ".join(services["db"]["healthcheck"]["test"])
+
+    # 控制库由一次性 init 服务在 db 健康后预建（消除 prestart 备份阶段的 1044）
+    init_control_db = services["init-control-db"]
+    assert init_control_db["depends_on"]["db"]["condition"] == "service_healthy"
 
     prestart = services["prestart"]
     assert prestart["image"] == services["backend"]["image"]
     assert prestart["command"] == "bash scripts/prestart.sh"
     # 先校验配置（含 MYSQL_DATABASE 空值/非法名）再等数据库；backend 仍要求 prestart 成功
     assert prestart["depends_on"]["db"]["condition"] == "service_started"
+    assert prestart["depends_on"]["init-control-db"]["condition"] == (
+        "service_completed_successfully"
+    )
     assert prestart["restart"] == "no"
 
     backend = services["backend"]

@@ -12,6 +12,10 @@
      "detected_at": ..., "message": ...}
 
 成功运行后自动删除该文件。
+
+预检失败契约（fail-closed）：备份失败、控制库连接/权限错误（如 1045/1142）、
+以及其他非 1049/1146 的 OperationalError 一律不执行任何 DDL/回填，退出码 2；
+仅“库不存在（1049）/无 tenant/user 表（1146）”按空库继续。
 """
 
 from __future__ import annotations
@@ -48,6 +52,12 @@ from app.tenancy.constants import (  # noqa: E402
 )
 
 EXIT_ABORT = 3
+EXIT_PRECHECK = 2
+
+
+def _error_code(exc: OperationalError) -> int | None:
+    args = getattr(exc.orig, "args", ())
+    return args[0] if args and isinstance(args[0], int) else None
 
 
 def _now() -> datetime:
@@ -92,7 +102,9 @@ def _control_tenants() -> list[dict[str, Any]]:
                 text("SELECT id, slug FROM tenant ORDER BY slug")
             ).mappings()
             return [dict(row) for row in rows]
-    except OperationalError:
+    except OperationalError as exc:
+        if _error_code(exc) not in (1049, 1146):
+            raise
         return []
     finally:
         engine.dispose()
@@ -119,7 +131,9 @@ def _owner_member_snapshot() -> dict[str, str | None]:
                 )
                 for row in rows
             }
-    except OperationalError:
+    except OperationalError as exc:
+        if _error_code(exc) not in (1049, 1146):
+            raise
         return {}
     finally:
         engine.dispose()
@@ -150,7 +164,10 @@ def _dump_database(url: str, label: str, target_dir: Path) -> dict[str, Any]:
                 )
             manifest["tables"] = counts
     except OperationalError as exc:
-        manifest["error"] = str(exc)
+        if _error_code(exc) != 1049:
+            raise
+        manifest["tables"] = {}
+        manifest["missing_database"] = True
     finally:
         engine.dispose()
     return manifest
@@ -336,10 +353,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     print(f"迁移前备份 → {args.backup_dir}")
-    backup = _backup(args.backup_dir)
+    try:
+        backup = _backup(args.backup_dir)
+    except Exception as exc:  # noqa: BLE001 - 备份失败必须 fail-closed
+        print(f"备份失败，已中止迁移（未执行任何 DDL/回填）：{exc}")
+        return EXIT_PRECHECK
     print(f"备份完成：{backup['path']}")
 
-    tenants = _control_tenants()
+    try:
+        tenants = _control_tenants()
+    except Exception as exc:  # noqa: BLE001 - 控制库预检失败必须 fail-closed
+        print(f"控制库预检失败，已中止迁移（未执行任何 DDL/回填）：{exc}")
+        return EXIT_PRECHECK
     offending = [tenant for tenant in tenants if tenant["slug"] != DEFAULT_TENANT_SLUG]
     if offending:
         _abort(offending[0], tenants)
@@ -353,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"default 租户：{default_tenant_id}")
 
     if not args.apply:
+        if ABORT_FILE.exists():
+            ABORT_FILE.unlink()
         print("仅检查模式：未执行 DDL/回填（加 --apply 执行）")
         return 0
 

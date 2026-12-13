@@ -241,7 +241,7 @@ def test_schema_structure_audit() -> None:  # R10
             for fk in inspector.get_foreign_keys("task")
         }
         assert task_fks[("tenant_id", "project_id")] == "project"
-        assert task_fks[("assignee_id",)] == "member"
+        assert task_fks[("tenant_id", "assignee_id")] == "member"
         comment_fks = {
             tuple(fk["constrained_columns"]): fk["referred_table"]
             for fk in inspector.get_foreign_keys("comment")

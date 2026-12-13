@@ -34,16 +34,22 @@ from sqlalchemy import (
     Column,
     Double,
     ForeignKeyConstraint,
+    Index,
     Text,
     TypeDecorator,
     UniqueConstraint,
+    event,
     text,
 )
 from sqlalchemy import DateTime as SADateTime
+from sqlalchemy import (
+    update as sa_update,
+)
 from sqlalchemy.dialects.mysql import DATETIME as MySQL_DATETIME
 from sqlalchemy.engine import Dialect
+from sqlalchemy.orm import Session
 from sqlalchemy.types import TypeEngine
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field, SQLModel, select
 
 
 class UuidChar(TypeDecorator[uuid.UUID]):
@@ -116,7 +122,7 @@ class TenantMixin(SQLModel):
     tenant_id: uuid.UUID | None = Field(
         default=None,
         primary_key=True,
-        index=True,
+        index=False,
         sa_type=UuidChar,
         sa_column_kwargs={"nullable": False},
     )
@@ -160,6 +166,13 @@ class Member(TenantMixin, table=True):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_member_tenant_id"),
         UniqueConstraint("tenant_id", "email", name="uq_member_tenant_email"),
+        ForeignKeyConstraint(
+            ["tenant_id", "team_id"],
+            ["team.tenant_id", "team.id"],
+            ondelete="RESTRICT",
+            name="fk_member_tenant_team",
+        ),
+        Index("ix_member_tenant_team_id", "tenant_id", "team_id"),
     )
 
     id: uuid.UUID = Field(
@@ -172,8 +185,6 @@ class Member(TenantMixin, table=True):
     role: str = Field(default="Member", max_length=16)  # Owner/Admin/Member/Guest
     team_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="team.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -194,6 +205,20 @@ class Project(TenantMixin, table=True):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_project_tenant_id"),
         UniqueConstraint("tenant_id", "key", name="uq_project_tenant_key"),
+        ForeignKeyConstraint(
+            ["tenant_id", "team_id"],
+            ["team.tenant_id", "team.id"],
+            ondelete="RESTRICT",
+            name="fk_project_tenant_team",
+        ),
+        Index("ix_project_tenant_team_id", "tenant_id", "team_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "lead_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="RESTRICT",
+            name="fk_project_tenant_lead",
+        ),
+        Index("ix_project_tenant_lead_id", "tenant_id", "lead_id"),
     )
 
     id: uuid.UUID = Field(
@@ -210,15 +235,11 @@ class Project(TenantMixin, table=True):
     color: str | None = Field(default=None, max_length=32)
     team_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="team.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
     lead_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -249,6 +270,13 @@ class Task(TenantMixin, table=True):
             ondelete="CASCADE",
             name="fk_task_tenant_project",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "assignee_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="RESTRICT",
+            name="fk_task_tenant_assignee",
+        ),
+        Index("ix_task_tenant_assignee_id", "tenant_id", "assignee_id"),
     )
 
     id: uuid.UUID = Field(
@@ -267,8 +295,6 @@ class Task(TenantMixin, table=True):
     )  # backlog/todo/progress/review/done
     assignee_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -309,6 +335,13 @@ class Comment(TenantMixin, table=True):
             ondelete="CASCADE",
             name="fk_comment_tenant_task",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "by_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="RESTRICT",
+            name="fk_comment_tenant_by",
+        ),
+        Index("ix_comment_tenant_by_id", "tenant_id", "by_id"),
     )
 
     id: uuid.UUID = Field(
@@ -322,8 +355,6 @@ class Comment(TenantMixin, table=True):
     )
     by_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -347,6 +378,20 @@ class Activity(TenantMixin, table=True):
             ondelete="CASCADE",
             name="fk_activity_tenant_project",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "by_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="RESTRICT",
+            name="fk_activity_tenant_by",
+        ),
+        Index("ix_activity_tenant_by_id", "tenant_id", "by_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "task_id"],
+            ["task.tenant_id", "task.id"],
+            ondelete="RESTRICT",
+            name="fk_activity_tenant_task",
+        ),
+        Index("ix_activity_tenant_task_id", "tenant_id", "task_id"),
     )
 
     id: uuid.UUID = Field(
@@ -356,16 +401,12 @@ class Activity(TenantMixin, table=True):
     )
     by_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
     verb: str = Field(max_length=64)  # moved/completed/commented on/...（原型动词表）
     task_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="task.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -404,6 +445,27 @@ class Notif(TenantMixin, table=True):
             ondelete="CASCADE",
             name="fk_notif_tenant_member",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "by_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="RESTRICT",
+            name="fk_notif_tenant_by",
+        ),
+        Index("ix_notif_tenant_by_id", "tenant_id", "by_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "task_id"],
+            ["task.tenant_id", "task.id"],
+            ondelete="RESTRICT",
+            name="fk_notif_tenant_task",
+        ),
+        Index("ix_notif_tenant_task_id", "tenant_id", "task_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="RESTRICT",
+            name="fk_notif_tenant_project",
+        ),
+        Index("ix_notif_tenant_project_id", "tenant_id", "project_id"),
     )
 
     id: uuid.UUID = Field(
@@ -414,22 +476,16 @@ class Notif(TenantMixin, table=True):
     type: str = Field(max_length=16)
     by_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
     task_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="task.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
     project_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="project.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -462,6 +518,20 @@ class File(TenantMixin, table=True):
             ondelete="CASCADE",
             name="fk_file_tenant_project",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "task_id"],
+            ["task.tenant_id", "task.id"],
+            ondelete="RESTRICT",
+            name="fk_file_tenant_task",
+        ),
+        Index("ix_file_tenant_task_id", "tenant_id", "task_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "by_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="RESTRICT",
+            name="fk_file_tenant_by",
+        ),
+        Index("ix_file_tenant_by_id", "tenant_id", "by_id"),
     )
 
     id: uuid.UUID = Field(
@@ -475,8 +545,6 @@ class File(TenantMixin, table=True):
     )
     task_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="task.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -485,8 +553,6 @@ class File(TenantMixin, table=True):
     size_bytes: int = Field(default=0)
     by_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -500,7 +566,16 @@ class Event(TenantMixin, table=True):
     """日历事件（R17：title 与 date 必填，time/project 可空）。"""
 
     __tablename__ = "event"
-    __table_args__ = (UniqueConstraint("tenant_id", "id", name="uq_event_tenant_id"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_event_tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="RESTRICT",
+            name="fk_event_tenant_project",
+        ),
+        Index("ix_event_tenant_project_id", "tenant_id", "project_id"),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -512,8 +587,6 @@ class Event(TenantMixin, table=True):
     time: str | None = Field(default=None, max_length=8)  # 'HH:MM'
     project_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="project.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -573,6 +646,12 @@ class Preference(TenantMixin, table=True):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_preference_tenant_id"),
         UniqueConstraint("tenant_id", "user_id", name="uq_preference_tenant_user"),
+        ForeignKeyConstraint(
+            ["user_id"],
+            ["user.id"],
+            ondelete="CASCADE",
+            name="fk_preference_user",
+        ),
     )
 
     id: uuid.UUID = Field(
@@ -581,8 +660,6 @@ class Preference(TenantMixin, table=True):
         sa_type=UuidChar,
     )
     user_id: uuid.UUID = Field(
-        foreign_key="user.id",
-        ondelete="CASCADE",
         sa_type=UuidChar,
     )
     data: dict[str, Any] = Field(sa_column=_json_object_column())
@@ -610,7 +687,16 @@ class Subtask(TenantMixin, table=True):
     """
 
     __tablename__ = "subtask"
-    __table_args__ = (UniqueConstraint("tenant_id", "id", name="uq_subtask_tenant_id"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_subtask_tenant_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "assignee_id"],
+            ["member.tenant_id", "member.id"],
+            ondelete="RESTRICT",
+            name="fk_subtask_tenant_assignee",
+        ),
+        Index("ix_subtask_tenant_assignee_id", "tenant_id", "assignee_id"),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -622,8 +708,6 @@ class Subtask(TenantMixin, table=True):
     note: str = Field(default="", max_length=5000)
     assignee_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="member.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -650,7 +734,7 @@ class ProjectMemberLink(TenantMixin, table=True):
     )
 
     tenant_id: uuid.UUID | None = Field(
-        default=None, primary_key=True, index=True, sa_type=UuidChar
+        default=None, primary_key=True, index=False, sa_type=UuidChar
     )
     project_id: uuid.UUID = Field(
         primary_key=True,
@@ -682,7 +766,7 @@ class TaskDepLink(TenantMixin, table=True):
     )
 
     tenant_id: uuid.UUID | None = Field(
-        default=None, primary_key=True, index=True, sa_type=UuidChar
+        default=None, primary_key=True, index=False, sa_type=UuidChar
     )
     task_id: uuid.UUID = Field(
         primary_key=True,
@@ -722,7 +806,7 @@ class TaskSubtaskLink(TenantMixin, table=True):
     )
 
     tenant_id: uuid.UUID | None = Field(
-        default=None, primary_key=True, index=True, sa_type=UuidChar
+        default=None, primary_key=True, index=False, sa_type=UuidChar
     )
     parent_task_id: uuid.UUID = Field(
         primary_key=True,
@@ -746,9 +830,18 @@ class ProjectCreationIntent(TenantMixin, table=True):
             "OR (state <> 'succeeded' AND original_project_id IS NULL)"
         ),
         # MySQL rejects CHECK on project_id with ON DELETE SET NULL FK; app enforces.
+        ForeignKeyConstraint(
+            ["tenant_id", "project_id"],
+            ["project.tenant_id", "project.id"],
+            ondelete="RESTRICT",
+            name="fk_project_creation_intent_tenant_project",
+        ),
+        Index(
+            "ix_project_creation_intent_tenant_project_id", "tenant_id", "project_id"
+        ),
     )
     tenant_id: uuid.UUID | None = Field(
-        default=None, primary_key=True, index=True, sa_type=UuidChar
+        default=None, primary_key=True, index=False, sa_type=UuidChar
     )
     user_id: uuid.UUID = Field(
         primary_key=True,
@@ -767,8 +860,6 @@ class ProjectCreationIntent(TenantMixin, table=True):
     )
     project_id: uuid.UUID | None = Field(
         default=None,
-        foreign_key="project.id",
-        ondelete="SET NULL",
         index=True,
         sa_type=UuidChar,
     )
@@ -782,3 +873,72 @@ class ProjectCreationIntent(TenantMixin, table=True):
         default_factory=get_datetime_utc,
         sa_type=MemoUTCDateTime,
     )
+
+
+_REFERENCES_TO_CLEAR: dict[type[Any], tuple[tuple[type[Any], str], ...]] = {
+    Team: ((Member, "team_id"), (Project, "team_id")),
+    Member: (
+        (Project, "lead_id"),
+        (Task, "assignee_id"),
+        (Subtask, "assignee_id"),
+        (Comment, "by_id"),
+        (Activity, "by_id"),
+        (Notif, "by_id"),
+        (File, "by_id"),
+    ),
+    Task: ((Activity, "task_id"), (Notif, "task_id"), (File, "task_id")),
+    Project: (
+        (Event, "project_id"),
+        (Notif, "project_id"),
+        (ProjectCreationIntent, "project_id"),
+    ),
+}
+
+_PROJECT_TASK_REFERENCES: tuple[tuple[type[Any], str], ...] = (
+    (Activity, "task_id"),
+    (Notif, "task_id"),
+    (File, "task_id"),
+)
+
+
+def _null_references(
+    connection: Any,
+    tenant_id: uuid.UUID | None,
+    references: tuple[tuple[type[Any], str], ...],
+    match: Any,
+) -> None:
+    for model, column in references:
+        table = model.__table__
+        connection.execute(
+            sa_update(table)
+            .where(table.c.tenant_id == tenant_id, table.c[column] == match)
+            .values(**{column: None})
+        )
+
+
+@event.listens_for(Session, "before_flush")
+def _clear_references_on_parent_delete(
+    session: Session, _flush_context: Any, _instances: Any
+) -> None:
+    connection = None
+    for parent in session.deleted:
+        references = _REFERENCES_TO_CLEAR.get(type(parent))
+        if references is None:
+            continue
+        if connection is None:
+            connection = session.connection()
+        tenant_id = parent.tenant_id
+        _null_references(connection, tenant_id, references, parent.id)
+        if isinstance(parent, Project):
+            task_ids = select(Task.id).where(
+                Task.tenant_id == tenant_id, Task.project_id == parent.id
+            )
+            for model, column in _PROJECT_TASK_REFERENCES:
+                table = model.__table__
+                connection.execute(
+                    sa_update(table)
+                    .where(
+                        table.c.tenant_id == tenant_id, table.c[column].in_(task_ids)
+                    )
+                    .values(**{column: None})
+                )

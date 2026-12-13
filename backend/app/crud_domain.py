@@ -153,7 +153,11 @@ def next_task_key(session: Session, project: Project) -> str:
 
 
 def delete_task_cascade(session: Session, task: Task) -> None:
-    """删除任务：子任务行随关联同步删除（模型注释口径），其余外键靠数据库级联。
+    """删除任务：子任务行随关联同步删除（模型注释口径）。
+
+    tenant 列外键为 RESTRICT，ORM flush 前会把动态/通知/文件的 task_id 置 NULL；
+    其余子实体（评论、关联表等）靠数据库 ondelete CASCADE 清理。原生 SQL 或
+    批量 ``delete()`` 不经此路径，仍受 RESTRICT 约束。
 
     关联行不显式删除：``task_subtask_link`` 两端外键均为 ondelete CASCADE，
     删子任务行与删任务行时由数据库一并清掉（显式删关联行会与级联重复触发
